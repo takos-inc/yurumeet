@@ -50,16 +50,16 @@ When hosting the UI on a separate origin, add that origin to the server's `CSRF_
 
 ### 2. Docker Compose (Self-Host)
 
-Run Yurumeet as a single container backed by SQLite WAL and local object storage with automatic migrations:
+Run Yurumeet as a single non-root (`bun`) container backed by SQLite WAL and local object storage via the product-owned entrypoint (`deploy/docker/server.ts`), with automatic migrations and fail-closed secret/auth validation:
 
 ```bash
 cp deploy/docker/.env.example deploy/docker/.env
-# Set ENCRYPTION_KEY and YURUCOMMU_SESSION_HASH_SALT (`openssl rand -hex 32`),
-# AUTH_PASSWORD_HASH (or OIDC), and APP_URL in deploy/docker/.env
+# Generate ENCRYPTION_KEY and YURUCOMMU_SESSION_HASH_SALT with `openssl rand -hex 32`,
+# uncomment AUTH_PASSWORD_HASH (or configure OIDC), and set APP_URL in deploy/docker/.env
 docker compose -f deploy/docker/compose.yml up -d --build
 ```
 
-Verify readiness with `curl -fsS http://localhost:3000/readyz`. See [`deploy/docker/README.md`](deploy/docker/README.md).
+The container binds `127.0.0.1:3000` by default (`YURUMEET_BIND_HOST`) and health-checks `/readyz`. Verify with `curl -fsS http://127.0.0.1:3000/readyz`. See [`deploy/docker/README.md`](deploy/docker/README.md).
 
 ### 3. Takoform Edge v1 / Takoserver
 
@@ -119,7 +119,7 @@ Additional checks:
 
 ```bash
 bun run smoke:release-browser -- dist/takos-worker.js  # Chrome E2E against built Worker
-docker compose -f deploy/docker/compose.yml config      # validate Docker Compose config
+docker compose -f deploy/docker/compose.yml config      # validate Docker Compose config (requires ENCRYPTION_KEY & YURUCOMMU_SESSION_HASH_SALT)
 bun run deploy -- --contract                            # inspect maintainer deploy surfaces
 ```
 
