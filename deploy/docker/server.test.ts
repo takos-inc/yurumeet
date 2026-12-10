@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { getDbSQLite, type Env } from "@takosjp/yurucommu-core/server";
+import {
+  getDbSQLite,
+  handleYurucommuQueueBatch,
+  type Env,
+} from "@takosjp/yurucommu-core/server";
 import { PRODUCT_WIRE_IDENTITY } from "../../src/product-identity.ts";
 import {
+  attachLocalDeliveryQueues,
   createMemoryKvStore,
   createSafeLocalStorage,
   createSafeStaticAssets,
@@ -19,6 +24,7 @@ const VALID_HEX_64 = "c".repeat(64);
 const VALID_SALT = "d".repeat(64);
 
 const tempDirs: string[] = [];
+const suiteTempDirs: string[] = [];
 
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), prefix));
@@ -26,9 +32,34 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
+let sharedDbPromise: Promise<Env["DB_INSTANCE"]> | null = null;
+function getSharedMigratedDb(): Promise<Env["DB_INSTANCE"]> {
+  if (!sharedDbPromise) {
+    sharedDbPromise = (async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "yurumeet-shared-db-"));
+      suiteTempDirs.push(dir);
+      const dbPath = path.join(dir, "shared.db");
+      const migrationsDir = path.resolve(
+        import.meta.dir,
+        "../../node_modules/@takosjp/yurucommu-core/migrations",
+      );
+      await runMigrations(dbPath, migrationsDir);
+      return getDbSQLite(dbPath);
+    })();
+  }
+  return sharedDbPromise;
+}
+
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+afterAll(async () => {
+  while (suiteTempDirs.length > 0) {
+    const dir = suiteTempDirs.pop()!;
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -164,6 +195,14 @@ describe("createSafeStaticAssets", () => {
     );
     expect(encodedTraversalRes.status).toBe(404);
 
+    const malformedEncodingRes = await assets.fetch(
+      new Request("http://localhost/%E0%A4%A"),
+    );
+    expect(malformedEncodingRes.status).toBe(400);
+    expect(malformedEncodingRes.headers.get("x-content-type-options")).toBe(
+      "nosniff",
+    );
+
     const spaRes = await assets.fetch(
       new Request("http://localhost/messages", {
         headers: { accept: "text/html" },
@@ -235,7 +274,7 @@ describe("Yurumeet Docker app policy, identity, and migrations", () => {
 
     const app = createYurumeetDockerApp();
     const env = {
-      DB_INSTANCE: await getDbSQLite(dbPath),
+      DB_INSTANCE: await getSharedMigratedDb(),
       MEDIA: await createSafeLocalStorage(storageDir),
       KV: createMemoryKvStore(),
       ASSETS: createSafeStaticAssets(distDir),
@@ -295,6 +334,89 @@ describe("Yurumeet Docker app policy, identity, and migrations", () => {
     const csp = htmlRes.headers.get("content-security-policy") ?? "";
     expect(csp).toMatch(/media-src[^;]*\bhttps:/);
     expect(htmlRes.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
+  test("attachLocalDeliveryQueues persists default Yurumeet queue names on env and dispatches without Unknown queue", async () => {
+    const root = await makeTempDir("yurumeet-queue-");
+    const distDir = path.join(root, "dist");
+    const storageDir = path.join(root, "storage");
+    await mkdir(distDir, { recursive: true });
+
+    const env = {
+      DB_INSTANCE: await getSharedMigratedDb(),
+      MEDIA: await createSafeLocalStorage(storageDir),
+      KV: createMemoryKvStore(),
+      ASSETS: createSafeStaticAssets(distDir),
+      APP_URL: "https://meet.example.test",
+      ENCRYPTION_KEY: VALID_HEX_64,
+      YURUCOMMU_SESSION_HASH_SALT: VALID_SALT,
+      AUTH_PASSWORD_HASH: "bootstrap-secret-value",
+      DELIVERY_QUEUE_NAME: "   ",
+      DELIVERY_DLQ_NAME: undefined,
+    } as Env;
+
+    const names = attachLocalDeliveryQueues(env);
+    expect(names).toEqual({
+      deliveryQueueName: "yurumeet-delivery",
+      deliveryDlqName: "yurumeet-delivery-dlq",
+    });
+    expect(env.DELIVERY_QUEUE_NAME).toBe("yurumeet-delivery");
+    expect(env.DELIVERY_DLQ_NAME).toBe("yurumeet-delivery-dlq");
+    expect(env.DELIVERY_QUEUE).toBeDefined();
+    expect(env.DELIVERY_DLQ).toBeDefined();
+
+    // Verify real handleYurucommuQueueBatch recognizes env.DELIVERY_QUEUE_NAME
+    // and env.DELIVERY_DLQ_NAME rather than falling into "Unknown queue".
+    const warnMessages: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnMessages.push(args.map(String).join(" "));
+    };
+    try {
+      await env.DELIVERY_QUEUE!.send({
+        version: 1,
+        type: "deliver_endpoint",
+        jobId: "missing-job-for-queue-dispatch-check",
+        scheduledAt: new Date().toISOString(),
+      });
+      await env.DELIVERY_DLQ!.send({
+        version: 1,
+        type: "dlq",
+        jobId: "missing-dlq-job-for-queue-dispatch-check",
+        activityId: "https://meet.example.test/ap/activities/test",
+        endpoint: "https://remote.example.test/ap/inbox",
+        attempts: 1,
+        lastError: "dispatch-check",
+        deadLetteredAt: new Date().toISOString(),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(
+        warnMessages.some(
+          (msg) =>
+            msg.includes("Unknown queue") || msg.includes("queue.unknown"),
+        ),
+      ).toBe(false);
+
+      // Non-vacuous control check: an unrecognized queue name triggers the warning.
+      await handleYurucommuQueueBatch(
+        {
+          queue: "unrecognized-queue-name",
+          messages: [],
+          ackAll() {},
+          retryAll() {},
+        },
+        env,
+      );
+      expect(
+        warnMessages.some(
+          (msg) =>
+            msg.includes("Unknown queue") || msg.includes("queue.unknown"),
+        ),
+      ).toBe(true);
+    } finally {
+      console.warn = originalWarn;
+    }
   });
 
   test("subprocess refuses to start without required secrets and auth", async () => {

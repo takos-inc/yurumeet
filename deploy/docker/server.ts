@@ -843,6 +843,27 @@ function createLocalQueue<T extends LocalQueueBody>(
   };
 }
 
+export function attachLocalDeliveryQueues(env: Env): {
+  deliveryQueueName: string;
+  deliveryDlqName: string;
+} {
+  const deliveryQueueName =
+    nonEmpty(env.DELIVERY_QUEUE_NAME) ?? "yurumeet-delivery";
+  const deliveryDlqName =
+    nonEmpty(env.DELIVERY_DLQ_NAME) ?? "yurumeet-delivery-dlq";
+  env.DELIVERY_QUEUE_NAME = deliveryQueueName;
+  env.DELIVERY_DLQ_NAME = deliveryDlqName;
+  env.DELIVERY_QUEUE = createLocalQueue<DeliveryQueueMessageV1>(
+    env,
+    deliveryQueueName,
+  );
+  env.DELIVERY_DLQ = createLocalQueue<DeliveryDlqMessageV1>(
+    env,
+    deliveryDlqName,
+  );
+  return { deliveryQueueName, deliveryDlqName };
+}
+
 // ---------------------------------------------------------------------------
 // SQLite migrations (using bun:sqlite with yurucommu_migrations ledger)
 // ---------------------------------------------------------------------------
@@ -971,14 +992,7 @@ async function main(): Promise<void> {
   };
 
   if (config.enableLocalDeliveryQueue) {
-    env.DELIVERY_QUEUE = createLocalQueue<DeliveryQueueMessageV1>(
-      env,
-      env.DELIVERY_QUEUE_NAME ?? "yurumeet-delivery",
-    );
-    env.DELIVERY_DLQ = createLocalQueue<DeliveryDlqMessageV1>(
-      env,
-      env.DELIVERY_DLQ_NAME ?? "yurumeet-delivery-dlq",
-    );
+    attachLocalDeliveryQueues(env);
   }
 
   const app = createYurumeetDockerApp();
