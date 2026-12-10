@@ -170,7 +170,7 @@ const CONTRACT = {
         "failure-handling":
           "fails before mutation when the candidate tag/release already exists, a candidate lock pin was prewritten, the root module candidate URL/digest differs from measured bytes, source moved, or copied assets changed; after release creation starts it reports an indeterminate publication and requires authoritative tag/release readback before any retry",
         "no-overwrite":
-          "derives one SemVer tag from package.json, checks existing local/remote tag and GitHub Release both before and after qualification, reads repos/tako0614/yurumeet/immutable-releases immediately before create and requires enabled:true, requires post-readback isImmutable:true, and uses GitHub create-only release publication without update or delete paths",
+          "derives one SemVer tag from package.json, checks existing local/remote tag and GitHub Release both before and after qualification, reads repos/takos-inc/yurumeet/immutable-releases immediately before create and requires enabled:true, requires post-readback isImmutable:true, and uses GitHub create-only release publication without update or delete paths",
         "independent-review":
           "before publishing, independently review exact source, native artifact, and CI evidence for the immutable Worker's required YURUCOMMU_SESSION_HASH_SALT runtime contract and the direct publisher's strict config declaration; this release proves no deployed secret value or active binding, which remains separate operator-owned custody and must be preserved exactly",
       },

@@ -307,7 +307,7 @@ runtime binding として渡します。manifest が持つのは slot の名前�
 
 ```json
 {
-  "url": "https://github.com/tako0614/yurumeet.git",
+  "url": "https://github.com/takos-inc/yurumeet.git",
   "ref": "<verified-release-tag>",
   "path": "deploy/takoform"
 }

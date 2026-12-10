@@ -13,6 +13,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { terraformStringDefault } from "./release-identity.mjs";
+import {
+  RELEASE_ASSET_NAME,
+  RELEASE_MANIFEST_NAME,
+  releaseAssetUrl,
+  releaseRepositoryFromAssetUrl,
+} from "./release-artifact-manifest.mjs";
 
 const [packageSource, moduleSource, takoformModuleSource, releaseLockSource] =
   await Promise.all([
@@ -39,7 +45,14 @@ const moduleBundleDigest = terraformStringDefault(
   "worker_bundle_sha256",
 );
 const currentRelease = releaseLock.releases[expectedReleaseTag];
-const expectedAssetUrl = `https://github.com/tako0614/yurumeet/releases/download/${expectedReleaseTag}/worker.js`;
+const expectedRepository = currentRelease
+  ? releaseRepositoryFromAssetUrl(currentRelease.artifact.url)
+  : undefined;
+const expectedAssetUrl = releaseAssetUrl(
+  expectedReleaseTag,
+  RELEASE_ASSET_NAME,
+  expectedRepository,
+);
 
 describe("release version", () => {
   test("makes the source tag the direct Cloudflare module's selected tag", () => {
@@ -72,7 +85,11 @@ describe("release version", () => {
     expect(currentRelease.artifact.url).toBe(expectedAssetUrl);
     expect(currentRelease.artifact.sha256).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(currentRelease.manifest.url).toBe(
-      `https://github.com/tako0614/yurumeet/releases/download/${expectedReleaseTag}/takosumi-artifact.json`,
+      releaseAssetUrl(
+        expectedReleaseTag,
+        RELEASE_MANIFEST_NAME,
+        expectedRepository,
+      ),
     );
     expect(currentRelease.manifest.sha256).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(
@@ -273,7 +290,7 @@ async function probePublisher(mode: string, flag: "--dry-run" | "--execute") {
       setFixtureDefault(
         setFixtureDefault(moduleSource, "worker_release_tag", publisherTag),
         "worker_bundle_url",
-        `https://github.com/tako0614/yurumeet/releases/download/${publisherTag}/worker.js`,
+        `https://github.com/takos-inc/yurumeet/releases/download/${publisherTag}/worker.js`,
       ),
       "worker_bundle_sha256",
       fixtureWorkerDigest,

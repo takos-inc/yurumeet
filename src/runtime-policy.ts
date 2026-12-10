@@ -19,6 +19,7 @@ export function allowHttpsMedia(csp: string): string {
 }
 
 export function withYurumeetDocumentPolicy(response: Response): Response {
+  if (response.status === 101) return response;
   if (!(response.headers.get("content-type") ?? "").includes("text/html")) {
     return response;
   }

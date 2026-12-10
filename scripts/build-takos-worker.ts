@@ -90,6 +90,7 @@ async function collectAssets(
 async function run(command: string[]): Promise<void> {
   const child = Bun.spawn(command, {
     cwd: rootDir.pathname,
+    env: { ...process.env, NODE_ENV: "production" },
     stdout: "inherit",
     stderr: "inherit",
   });
@@ -164,9 +165,14 @@ function hasFileExtension(pathname: string): boolean {
   return segment.includes(".");
 }
 
-function resolveAssetPath(request: Request): string {
+function resolveAssetPath(request: Request): string | null {
   const url = new URL(request.url);
-  let pathname = decodeURIComponent(url.pathname);
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    return null;
+  }
   if (pathname === "" || pathname === "/") return "index.html";
   if (pathname.endsWith("/")) pathname += "index.html";
   return pathname.startsWith("/") ? pathname.slice(1) : pathname;
@@ -199,7 +205,16 @@ function createAssetResponse(assetPath: string, request: Request): Response {
 const embeddedAssetsFetcher: Fetcher = {
   async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method Not Allowed", {
+        status: 405,
+        headers: { allow: "GET, HEAD" },
+      });
+    }
     const assetPath = resolveAssetPath(request);
+    if (assetPath === null) {
+      return new Response("Bad Request", { status: 400 });
+    }
     const resolvedAsset = EMBEDDED_ASSETS[assetPath]
       ? assetPath
       : (!hasFileExtension(assetPath) && isNavigationRequest(request))

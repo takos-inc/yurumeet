@@ -4,7 +4,12 @@ export const RELEASE_ASSET_NAME: string;
 export const RELEASE_MANIFEST_NAME: string;
 export const RELEASE_CHECKSUM_NAME: string;
 
-export function releaseAssetUrl(tag: string, name: string): string;
+export function releaseAssetUrl(
+  tag: string,
+  name: string,
+  repository?: string,
+): string;
+export function releaseRepositoryFromAssetUrl(url: string): string;
 
 export type ReleaseManifest = {
   kind: "takosumi.worker-artifact@v1";
@@ -26,6 +31,7 @@ export function buildReleaseManifest(input: {
   commit: string;
   tag: string;
   bundleDigest: string;
+  repository?: string;
 }): { manifest: ReleaseManifest; bytes: Buffer; digest: string };
 
 export function buildReleaseChecksum(bundleDigest: string): Buffer;
@@ -43,4 +49,5 @@ export function buildReleaseLockEntry(input: {
   bundleDigest: string;
   manifestDigest: string;
   seededFrom?: string;
+  repository?: string;
 }): ReleaseLockEntry;

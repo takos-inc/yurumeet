@@ -23,9 +23,9 @@ describe("public install surface", () => {
     expect(site).not.toContain("ref=main");
     // The landing links to the repository; the unavailable installation's
     // precise source tuple is documented there, without becoming a live CTA.
-    expect(site).toContain('href="https://github.com/tako0614/yurumeet"');
+    expect(site).toContain('href="https://github.com/takos-inc/yurumeet"');
     expect(readme).toContain(
-      '"url": "https://github.com/tako0614/yurumeet.git"',
+      '"url": "https://github.com/takos-inc/yurumeet.git"',
     );
     expect(readme).toContain('"ref": "<verified-release-tag>"');
     expect(readme).toContain('"path": "deploy/takoform"');

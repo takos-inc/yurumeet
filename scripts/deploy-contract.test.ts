@@ -64,7 +64,7 @@ describe("deploy contract", () => {
     expect(release?.obligations["independent-review"]).toContain(
       "operator-owned custody",
     );
-    expect(release?.target).toContain("github-release:tako0614/yurumeet/");
+    expect(release?.target).toContain("github-release:takos-inc/yurumeet/");
   });
 
   test("keeps the Worker and site surfaces free of a published identity", () => {

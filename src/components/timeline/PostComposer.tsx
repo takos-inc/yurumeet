@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { createPost, type Post } from "@takosjp/yurucommu-api";
 import { uploadProductMedia } from "../../lib/media-upload.ts";
 import { useApp } from "../../lib/app-context.tsx";
@@ -59,6 +59,10 @@ export function PostComposer(props: {
     !overLimit();
 
   let draftGeneration = 0;
+  onCleanup(() => {
+    draftGeneration += 1;
+    media().forEach((item) => URL.revokeObjectURL(item.preview));
+  });
   const reset = () => {
     draftGeneration += 1;
     setUploading(false);

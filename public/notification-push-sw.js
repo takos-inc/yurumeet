@@ -16,7 +16,9 @@ async function showPush(data) {
     message = undefined;
   }
   const n =
-    message?.web_push === 8030 && typeof message.notification === "object"
+    message?.web_push === 8030 &&
+    message.notification !== null &&
+    typeof message.notification === "object"
       ? message.notification
       : undefined;
   const text = (value) =>
@@ -65,7 +67,11 @@ async function openProductWindow(url) {
     includeUncontrolled: true,
   });
   for (const client of windows) {
-    if (new URL(client.url).origin !== self.location.origin) continue;
+    try {
+      if (new URL(client.url).origin !== self.location.origin) continue;
+    } catch {
+      continue;
+    }
     try {
       await client.navigate(target);
     } catch {

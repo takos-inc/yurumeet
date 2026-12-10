@@ -18,6 +18,14 @@ run "selected_tag_exact_asset_url" {
   }
 }
 
+run "selected_tag_current_org_asset_url" {
+  command = plan
+  variables {
+    worker_release_tag = "v0.2.0"
+    worker_bundle_url  = "https://github.com/takos-inc/yurumeet/releases/download/v0.2.0/worker.js"
+  }
+}
+
 run "selected_tag_wrong_asset_url_refused" {
   command = plan
   variables {

@@ -16,14 +16,20 @@
 
 import { createHash } from "node:crypto";
 
-export const RELEASE_REPOSITORY = "tako0614/yurumeet";
+export const RELEASE_REPOSITORY = "takos-inc/yurumeet";
 export const RELEASE_APP = "yurumeet";
 export const RELEASE_ASSET_NAME = "worker.js";
 export const RELEASE_MANIFEST_NAME = "takosumi-artifact.json";
 export const RELEASE_CHECKSUM_NAME = `${RELEASE_ASSET_NAME}.sha256`;
 
-export const releaseAssetUrl = (tag, name) =>
-  `https://github.com/${RELEASE_REPOSITORY}/releases/download/${tag}/${name}`;
+export const releaseAssetUrl = (tag, name, repository = RELEASE_REPOSITORY) =>
+  `https://github.com/${repository}/releases/download/${tag}/${name}`;
+
+export function releaseRepositoryFromAssetUrl(url) {
+  const match =
+    /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\//u.exec(url);
+  return match ? match[1] : RELEASE_REPOSITORY;
+}
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -33,7 +39,12 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
  * plan time and compares every field against the lock pin, so the field set and
  * the serialization are both part of the published contract.
  */
-export function buildReleaseManifest({ commit, tag, bundleDigest }) {
+export function buildReleaseManifest({
+  commit,
+  tag,
+  bundleDigest,
+  repository = RELEASE_REPOSITORY,
+}) {
   const manifest = {
     kind: "takosumi.worker-artifact@v1",
     app: RELEASE_APP,
@@ -42,12 +53,12 @@ export function buildReleaseManifest({ commit, tag, bundleDigest }) {
     releaseTag: tag,
     artifact: {
       filename: RELEASE_ASSET_NAME,
-      url: releaseAssetUrl(tag, RELEASE_ASSET_NAME),
+      url: releaseAssetUrl(tag, RELEASE_ASSET_NAME, repository),
       sha256: bundleDigest,
       sha256Prefixed: `sha256:${bundleDigest}`,
       contentType: "application/javascript",
     },
-    manifestUrl: releaseAssetUrl(tag, RELEASE_MANIFEST_NAME),
+    manifestUrl: releaseAssetUrl(tag, RELEASE_MANIFEST_NAME, repository),
   };
   const bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   return { manifest, bytes, digest: sha256(bytes) };
@@ -70,15 +81,16 @@ export function buildReleaseLockEntry({
   bundleDigest,
   manifestDigest,
   seededFrom,
+  repository = RELEASE_REPOSITORY,
 }) {
   return {
     artifact: {
       filename: RELEASE_ASSET_NAME,
-      url: releaseAssetUrl(tag, RELEASE_ASSET_NAME),
+      url: releaseAssetUrl(tag, RELEASE_ASSET_NAME, repository),
       sha256: `sha256:${bundleDigest}`,
     },
     manifest: {
-      url: releaseAssetUrl(tag, RELEASE_MANIFEST_NAME),
+      url: releaseAssetUrl(tag, RELEASE_MANIFEST_NAME, repository),
       sha256: `sha256:${manifestDigest}`,
     },
     commit,

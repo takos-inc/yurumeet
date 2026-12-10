@@ -5,6 +5,7 @@ import {
   RELEASE_ASSET_NAME,
   buildReleaseManifest,
   releaseAssetUrl,
+  releaseRepositoryFromAssetUrl,
 } from "./release-artifact-manifest.mjs";
 import {
   releaseCandidateIdentityFailures,
@@ -28,8 +29,8 @@ const lock = JSON.parse(lockSource) as {
     string,
     {
       commit: string;
-      artifact: { sha256: string };
-      manifest: { sha256: string };
+      artifact: { url: string; sha256: string };
+      manifest: { url: string; sha256: string };
     }
   >;
 };
@@ -85,17 +86,19 @@ function checkCandidate(overrides: Record<string, unknown> = {}) {
 function checkTag(tag: string, overrides: Record<string, unknown> = {}) {
   const pin = lock.releases[tag];
   const bundleDigest = pin.artifact.sha256.replace(/^sha256:/, "");
+  const pinRepo = releaseRepositoryFromAssetUrl(pin.artifact.url);
   return releaseIdentityFailures({
     tag,
     commit: pin.commit,
     assetName: RELEASE_ASSET_NAME,
-    assetUrl: releaseAssetUrl(tag, RELEASE_ASSET_NAME),
-    manifestUrl: releaseAssetUrl(tag, "takosumi-artifact.json"),
+    assetUrl: releaseAssetUrl(tag, RELEASE_ASSET_NAME, pinRepo),
+    manifestUrl: releaseAssetUrl(tag, "takosumi-artifact.json", pinRepo),
     bundleDigest,
     manifestDigest: buildReleaseManifest({
       commit: pin.commit,
       tag,
       bundleDigest,
+      repository: pinRepo,
     }).digest,
     moduleSource: publishedModuleSource,
     lock,
@@ -145,9 +148,10 @@ describe("release identity", () => {
 
   test("a published release also accepts an exact pinned URL and digest", () => {
     const pin = lock.releases[publishedTag];
+    const pinRepo = releaseRepositoryFromAssetUrl(pin.artifact.url);
     const explicit = withReleaseDefaults(
       publishedTag,
-      releaseAssetUrl(publishedTag, RELEASE_ASSET_NAME),
+      releaseAssetUrl(publishedTag, RELEASE_ASSET_NAME, pinRepo),
       pin.artifact.sha256.replace(/^sha256:/, ""),
     );
     expect(checkTag(publishedTag, { moduleSource: explicit })).toEqual([]);

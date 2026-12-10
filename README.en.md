@@ -309,7 +309,7 @@ are available:
 
 ```json
 {
-  "url": "https://github.com/tako0614/yurumeet.git",
+  "url": "https://github.com/takos-inc/yurumeet.git",
   "ref": "<verified-release-tag>",
   "path": "deploy/takoform"
 }

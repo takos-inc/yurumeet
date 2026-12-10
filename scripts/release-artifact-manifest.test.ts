@@ -5,9 +5,11 @@ import {
   RELEASE_ASSET_NAME,
   RELEASE_CHECKSUM_NAME,
   RELEASE_MANIFEST_NAME,
+  RELEASE_REPOSITORY,
   buildReleaseChecksum,
   buildReleaseLockEntry,
   buildReleaseManifest,
+  releaseRepositoryFromAssetUrl,
 } from "./release-artifact-manifest.mjs";
 
 const releaseLock = JSON.parse(
@@ -27,10 +29,12 @@ describe("release artifact manifest", () => {
     "rebuilds the published %s manifest byte for byte",
     (tag) => {
       const pin = releaseLock.releases[tag];
+      const repository = releaseRepositoryFromAssetUrl(pin.artifact.url);
       const built = buildReleaseManifest({
         commit: pin.commit,
         tag,
         bundleDigest: rawDigest(pin.artifact.sha256),
+        repository,
       });
 
       expect(built.digest).toBe(rawDigest(pin.manifest.sha256));
@@ -46,6 +50,7 @@ describe("release artifact manifest", () => {
   test("rebuilds each published lock entry from the release bytes", () => {
     for (const [tag, pin] of Object.entries(releaseLock.releases)) {
       const bundleDigest = rawDigest(pin.artifact.sha256);
+      const repository = releaseRepositoryFromAssetUrl(pin.artifact.url);
       const rebuilt = buildReleaseLockEntry({
         commit: pin.commit,
         tag,
@@ -54,12 +59,29 @@ describe("release artifact manifest", () => {
           commit: pin.commit,
           tag,
           bundleDigest,
+          repository,
         }).digest,
+        repository,
       });
       const { seededFrom, ...recorded } = pin;
       expect(seededFrom).toBeTypeOf("string");
       expect(rebuilt).toEqual(recorded);
     }
+  });
+
+  test("defaults new releases to the canonical takos-inc/yurumeet repository", () => {
+    expect(RELEASE_REPOSITORY).toBe("takos-inc/yurumeet");
+    const built = buildReleaseManifest({
+      commit: "a".repeat(40),
+      tag: "v99.0.0",
+      bundleDigest: "b".repeat(64),
+    });
+    expect(built.manifest.artifact.url).toBe(
+      "https://github.com/takos-inc/yurumeet/releases/download/v99.0.0/worker.js",
+    );
+    expect(built.manifest.manifestUrl).toBe(
+      "https://github.com/takos-inc/yurumeet/releases/download/v99.0.0/takosumi-artifact.json",
+    );
   });
 
   test("writes the checksum sidecar the published releases carry", () => {

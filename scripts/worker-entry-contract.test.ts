@@ -1203,4 +1203,21 @@ describe("embedded asset lookup", () => {
     expect(response.headers.get("content-type")).toBe("image/svg+xml");
     expect(await response.text()).toBe("<svg/>");
   });
+
+  test("returns 400 on malformed percent-encoded asset paths instead of throwing", async () => {
+    const { fetch } = await loadWorker();
+    const response = await fetch(new Request(`${origin}/%E0%A4%A`), env(), {});
+    expect(response.status).toBe(400);
+  });
+
+  test("rejects non-GET/HEAD requests to embedded static assets with 405", async () => {
+    const { fetch } = await loadWorker();
+    const response = await fetch(
+      new Request(`${origin}/icons/app.svg`, { method: "POST" }),
+      env(),
+      {},
+    );
+    expect(response.status).toBe(405);
+    expect(response.headers.get("allow")).toBe("GET, HEAD");
+  });
 });

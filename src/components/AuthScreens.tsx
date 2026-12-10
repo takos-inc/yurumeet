@@ -1,4 +1,11 @@
-import { createEffect, createSignal, For, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import {
   claimTakosumiOidcAutoStart,
   parseAuthConfig,
@@ -79,11 +86,18 @@ export function SignedOut(props: { origin: string }) {
   const [authConfigError, setAuthConfigError] = createSignal(false);
   const [callbackFailed, setCallbackFailed] = createSignal(false);
   let receivedCallbackError = false;
+  let mounted = true;
+  let configGeneration = 0;
+  onCleanup(() => {
+    mounted = false;
+    configGeneration += 1;
+  });
   createEffect(() => {
     document.title = formatYurumeetTitle("サインイン");
   });
 
   const loadAuthConfig = async () => {
+    const generation = ++configGeneration;
     setLoadingProviders(true);
     setAuthConfigError(false);
     setAuthConfig(null);
@@ -97,6 +111,7 @@ export function SignedOut(props: { origin: string }) {
       if (!response.ok) throw new Error("auth providers unavailable");
       const config = parseAuthConfig(await response.json());
       if (!config) throw new Error("invalid auth provider response");
+      if (!mounted || generation !== configGeneration) return;
       setAuthConfig(config);
       if (
         !receivedCallbackError &&
@@ -108,10 +123,13 @@ export function SignedOut(props: { origin: string }) {
         );
       }
     } catch {
+      if (!mounted || generation !== configGeneration) return;
       setAuthConfig(null);
       setAuthConfigError(true);
     } finally {
-      setLoadingProviders(false);
+      if (mounted && generation === configGeneration) {
+        setLoadingProviders(false);
+      }
     }
   };
 

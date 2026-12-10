@@ -277,7 +277,7 @@ variable "worker_bundle_url" {
   }
 
   validation {
-    condition     = trimspace(var.worker_release_tag) == "" || trimspace(var.worker_bundle_url) == "" || trimspace(var.worker_bundle_url) == "https://github.com/tako0614/yurumeet/releases/download/${trimspace(var.worker_release_tag)}/worker.js"
+    condition     = trimspace(var.worker_release_tag) == "" || trimspace(var.worker_bundle_url) == "" || trimspace(var.worker_bundle_url) == "https://github.com/takos-inc/yurumeet/releases/download/${trimspace(var.worker_release_tag)}/worker.js" || trimspace(var.worker_bundle_url) == "https://github.com/tako0614/yurumeet/releases/download/${trimspace(var.worker_release_tag)}/worker.js"
     error_message = "When worker_release_tag and worker_bundle_url are both set, worker_bundle_url must be the exact worker.js asset URL under that selected GitHub release tag."
   }
 }

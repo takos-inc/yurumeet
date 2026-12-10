@@ -188,3 +188,15 @@ test("a click focuses a same-origin window, navigating it when it is controlled"
   await fresh.click("https://evil.example/");
   expect(fresh.opened).toEqual([`${ORIGIN}/`]);
 });
+
+test("null notification objects and empty client URLs degrade safely", async () => {
+  const worker = loadWorker();
+  await worker.push({ web_push: 8030, notification: null });
+  expect(worker.shown).toHaveLength(1);
+  expect(worker.shown[0]?.title).toBe("Yurume");
+
+  worker.addWindow("");
+  worker.addWindow("not a url");
+  await worker.click(`${ORIGIN}/`);
+  expect(worker.opened).toEqual([`${ORIGIN}/`]);
+});
