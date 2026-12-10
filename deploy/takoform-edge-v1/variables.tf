@@ -34,6 +34,7 @@ variable "app_url" {
 variable "worker_manifest_url" {
   description = "Public HTTPS URL of the WorkerBundle/1.0.0 strict JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
+  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/232a5f68ab44d4f894440a979de217e2e028b861/deploy/takoform-edge-v1/artifacts/worker-manifest.json"
   nullable    = false
 
   validation {
@@ -50,6 +51,7 @@ variable "worker_manifest_url" {
 variable "worker_manifest_sha256" {
   description = "Lowercase 64-hex SHA-256 digest of the WorkerBundle/1.0.0 JSON manifest bytes."
   type        = string
+  default     = "f88bb216380468871c4c211b5dbdb38f8495318ace9743700c5927709186a708"
   nullable    = false
 
   validation {
@@ -61,6 +63,7 @@ variable "worker_manifest_sha256" {
 variable "schema_manifest_url" {
   description = "Public HTTPS URL of the SQLiteMigrationSet/1.0.0 strict JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
+  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/232a5f68ab44d4f894440a979de217e2e028b861/deploy/takoform-edge-v1/artifacts/schema-manifest.json"
   nullable    = false
 
   validation {
@@ -77,6 +80,7 @@ variable "schema_manifest_url" {
 variable "schema_manifest_sha256" {
   description = "Lowercase 64-hex SHA-256 digest of the SQLiteMigrationSet/1.0.0 JSON manifest bytes."
   type        = string
+  default     = "c464c1aad2595fcd576835dc763dbdaa8077297e134c690465aa36bbacfc2ae5"
   nullable    = false
 
   validation {

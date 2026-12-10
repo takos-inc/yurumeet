@@ -67,6 +67,7 @@ const manifest = JSON.parse(manifestText) as {
 };
 const rootModule = manifest.install.modules["."];
 const managedModule = manifest.install.modules["deploy/takoform"];
+const edgeModule = manifest.install.modules["deploy/takoform-edge-v1"];
 const rootModuleSource = await readFile(new URL("main.tf", rootUrl), "utf8");
 const rootOutputsSource = await readFile(
   new URL("outputs.tf", rootUrl),
@@ -78,6 +79,14 @@ const managedModuleSource = await readFile(
 );
 const managedModuleOutputsSource = await readFile(
   new URL("deploy/takoform/outputs.tf", rootUrl),
+  "utf8",
+);
+const edgeModuleVariablesSource = await readFile(
+  new URL("deploy/takoform-edge-v1/variables.tf", rootUrl),
+  "utf8",
+);
+const edgeModuleOutputsSource = await readFile(
+  new URL("deploy/takoform-edge-v1/outputs.tf", rootUrl),
   "utf8",
 );
 const site = await readFile(new URL("site/index.html", rootUrl), "utf8");
@@ -277,10 +286,12 @@ describe("repository-owned Takosumi install UX", () => {
     expect(Object.keys(manifest.install.modules).sort()).toEqual([
       ".",
       "deploy/takoform",
+      "deploy/takoform-edge-v1",
     ]);
     expect(rootModule).toBeDefined();
     expect(managedModule).toBeDefined();
-    for (const module of [rootModule, managedModule]) {
+    expect(edgeModule).toBeDefined();
+    for (const module of [rootModule, managedModule, edgeModule]) {
       expect(module.inputs.length).toBeLessThanOrEqual(128);
       expect(module.requires?.length ?? 0).toBeLessThanOrEqual(16);
       expect(module.features?.length ?? 0).toBeLessThanOrEqual(32);
@@ -297,8 +308,15 @@ describe("repository-owned Takosumi install UX", () => {
       "sourceBuild",
       "interfaces",
     ]);
+    assertExactKeys(edgeModule as unknown as Record<string, unknown>, [
+      "inputs",
+      "requires",
+      "features",
+      "interfaces",
+    ]);
     assertLauncherInterface(rootModule);
     assertLauncherInterface(managedModule);
+    assertLauncherInterface(edgeModule);
     expect(manifestText).not.toContain('"defaultModule"');
   });
 
@@ -350,8 +368,13 @@ describe("repository-owned Takosumi install UX", () => {
   test("references only declared module variables and ordinary outputs", () => {
     assertModuleVariablesExistWithDefaults(rootModule, rootModuleSource);
     assertModuleVariablesExistWithDefaults(managedModule, managedModuleSource);
+    assertModuleVariablesExistWithDefaults(
+      edgeModule,
+      edgeModuleVariablesSource,
+    );
     expect(rootOutputsSource).toContain('output "launch_url"');
     expect(managedModuleOutputsSource).toContain('output "launch_url"');
+    expect(edgeModuleOutputsSource).toContain('output "launch_url"');
   });
 
   test("marks only user-provided authentication material as secret", () => {

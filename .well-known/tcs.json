@@ -1,11 +1,12 @@
 {
   "schemaVersion": "tcs.repo/v1",
   "id": "yurumeet",
-  "modulePath": ".",
+  "modulePath": "deploy/takoform-edge-v1",
   "kind": "worker",
   "surface": "service",
-  "provider": "cloudflare",
+  "provider": "edge",
   "category": "social",
+  "tags": ["social", "video", "meeting", "realtime"],
   "suggestedName": "yurumeet",
   "name": {
     "ja": "Yurumeet",
@@ -16,8 +17,8 @@
     "en": "A talk-first messaging app for the yurucommu family."
   },
   "badge": {
-    "ja": "追加候補",
-    "en": "Installable"
+    "ja": "すぐ試せる",
+    "en": "Quick start"
   },
   "iconUrl": "public/yurumeet-logo.png"
 }
