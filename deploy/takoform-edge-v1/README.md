@@ -26,6 +26,18 @@ To deploy a custom build instead, note that Takoserver fetches `WorkerBundle/1.0
 
 Build the Worker bundle with `bun run build:takos-worker` (`dist/takos-worker.js`), host the files plus manifests on a direct HTTP 200 static origin, and override `worker_manifest_url`, `worker_manifest_sha256`, `schema_manifest_url`, and `schema_manifest_sha256`.
 
+### Opt-in local Edge Form 1.0.0 Worker candidate
+
+The default `build:takos-worker` output is the existing portable facade Worker. For a local candidate using the exact `ModuleWorker/1.0.0` and `ObjectBucket/1.0.0` JavaScript ABI, build a separate bundle into a **new absolute directory outside this checkout** whose parent already exists and has no symlink in its path:
+
+```bash
+bun scripts/build-takoform-edge-v1-worker.ts --out-dir /path/to/scratch/new-candidate-directory
+```
+
+The command builds the default Worker afresh, then bundles it with the source adapter into `index.mjs`. It also writes `candidate-manifest.json` with the candidate SHA-256 and byte length, default Worker SHA-256, source base commit, dirty-tree indication, and adapter/build-script digests. The output directory must be new; the builder refuses any existing output, so it does not overwrite a candidate. The local candidate manifest is provenance for testing, **not** a `WorkerBundle/1.0.0` hosting manifest or publication authority. No checked-in artifact or Terraform pin changes.
+
+The adapter keeps the portable `edge.sql`, `edge.kv`, and queue producer bindings from the pinned Core release. It translates a `ModuleWorker/1.0.0` queue batch's `Uint8Array` body and ID-based asynchronous settlement into the facade batch the Core expects, awaiting durable settlements in call order before returning. It also converts ObjectBucket `put` views into exact-range `ArrayBuffer` values and supplies the optional empty `prefixes` list. Missing `MEDIA` and a non-portable lane fail closed. `fetch`, `queue`, and `scheduled` share the same adapted binding set.
+
 ## Sign-In & Write-Only Secrets
 
 All secrets (`ENCRYPTION_KEY`, `YURUCOMMU_SESSION_HASH_SALT`, optional `AUTH_PASSWORD_HASH`, and optional `YURUCOMMU_NOTIFICATION_PUSH_GATEWAY_TOKEN`) are delivered via OpenTofu write-only `private_inputs_wo` + `private_inputs_wo_version` and are never written to `edge_worker_version` state.

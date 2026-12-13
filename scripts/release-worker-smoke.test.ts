@@ -82,17 +82,16 @@ async function generatedArtifact(directory: string, source = entrySource()) {
   return artifactPath;
 }
 
-async function smoke(artifactPath: string, deadlineMs = smokeChildDeadlineMs) {
+async function smoke(
+  artifactPath: string,
+  deadlineMs = smokeChildDeadlineMs,
+  childScript = "scripts/smoke-release-worker.mjs",
+) {
   const bytes = await Bun.file(artifactPath).bytes();
   const digest = createHash("sha256").update(bytes).digest("hex");
   const started = performance.now();
   const result = Bun.spawnSync(
-    [
-      "node",
-      "scripts/smoke-release-worker.mjs",
-      artifactPath,
-      `sha256:${digest}`,
-    ],
+    ["node", childScript, artifactPath, `sha256:${digest}`],
     {
       cwd: repo,
       stdout: "pipe",
@@ -565,7 +564,11 @@ async function writeHttpHealthyArtifact(directory: string) {
   return artifactPath;
 }
 
-async function expectSmokeToRejectFakeWrite(handler: string, expected: string) {
+async function expectSmokeToRejectFakeWrite(
+  handler: string,
+  expected: string,
+  oidcRestoreOnly = false,
+) {
   const fetchAnchor = "    const bindings = wrapYurumeetWorkerBindings(env);";
   const source = entrySource();
   expect(source).toContain(fetchAnchor);
@@ -576,7 +579,13 @@ async function expectSmokeToRejectFakeWrite(handler: string, expected: string) {
   const directory = await mkdtemp(join(tmpdir(), "yurumeet-smoke-test-"));
   temporaryDirectories.push(directory);
   const artifactPath = await generatedArtifact(directory, artifactSource);
-  const result = await smoke(artifactPath);
+  const result = await smoke(
+    artifactPath,
+    smokeChildDeadlineMs,
+    oidcRestoreOnly
+      ? "scripts/release-worker-smoke-oidc-test-child.mjs"
+      : "scripts/smoke-release-worker.mjs",
+  );
   expect(result.exitCode).not.toBe(0);
   expect(result.stdout.toString()).toBe("");
   expect(result.stderr.toString()).toContain(expected);
@@ -834,7 +843,11 @@ describe("release Worker smoke", () => {
     ],
   ] as const) {
     test(`rejects ${name}`, async () => {
-      await expectSmokeToRejectFakeWrite(injected, error);
+      await expectSmokeToRejectFakeWrite(
+        injected,
+        error,
+        name === "OIDC callback losing encrypted refresh credentials",
+      );
     }, 60_000);
   }
 
