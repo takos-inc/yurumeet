@@ -158,23 +158,45 @@ export default function SettingsPage() {
     }
   };
 
+  const [pendingModeration, setPendingModeration] = createSignal<
+    ReadonlySet<string>
+  >(new Set());
+
   const handleUnblock = async (actor: Actor) => {
+    const key = `unblock:${actor.ap_id}`;
+    if (pendingModeration().has(key)) return;
+    setPendingModeration((prev) => new Set(prev).add(key));
     try {
       await unblockUser(actor.ap_id);
       setBlocked((prev) => prev.filter((a) => a.ap_id !== actor.ap_id));
       app.toast("ブロックを解除しました");
     } catch {
       app.toast("操作に失敗しました", "error");
+    } finally {
+      setPendingModeration((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
   const handleUnmute = async (actor: Actor) => {
+    const key = `unmute:${actor.ap_id}`;
+    if (pendingModeration().has(key)) return;
+    setPendingModeration((prev) => new Set(prev).add(key));
     try {
       await unmuteUser(actor.ap_id);
       setMuted((prev) => prev.filter((a) => a.ap_id !== actor.ap_id));
       app.toast("ミュートを解除しました");
     } catch {
       app.toast("操作に失敗しました", "error");
+    } finally {
+      setPendingModeration((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -333,6 +355,7 @@ export default function SettingsPage() {
                 <ModRow
                   actor={actor}
                   actionLabel="解除"
+                  busy={pendingModeration().has(`unblock:${actor.ap_id}`)}
                   onAction={() => void handleUnblock(actor)}
                 />
               )}
@@ -360,6 +383,7 @@ export default function SettingsPage() {
                 <ModRow
                   actor={actor}
                   actionLabel="解除"
+                  busy={pendingModeration().has(`unmute:${actor.ap_id}`)}
                   onAction={() => void handleUnmute(actor)}
                 />
               )}
@@ -462,6 +486,7 @@ function pushStateLabel(state: BrowserNotificationPushState): string {
 function ModRow(props: {
   actor: Actor;
   actionLabel: string;
+  busy?: boolean;
   onAction: () => void;
 }) {
   return (
@@ -473,8 +498,13 @@ function ModRow(props: {
           <small>{fullHandle(props.actor)}</small>
         </span>
       </A>
-      <button type="button" class="p-settings-btn" onClick={props.onAction}>
-        {props.actionLabel}
+      <button
+        type="button"
+        class="p-settings-btn"
+        disabled={props.busy}
+        onClick={props.onAction}
+      >
+        {props.busy ? "処理中" : props.actionLabel}
       </button>
     </div>
   );
