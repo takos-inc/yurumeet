@@ -6,7 +6,7 @@
   "surface": "service",
   "provider": "edge",
   "category": "social",
-  "tags": ["social", "video", "meeting", "realtime"],
+  "tags": ["social", "messaging", "chat", "activitypub"],
   "suggestedName": "yurumeet",
   "name": {
     "ja": "Yurumeet",
@@ -14,7 +14,7 @@
   },
   "description": {
     "ja": "トークを中心にyurucommu familyへつながるメッセージングアプリです。",
-    "en": "A talk-first messaging app for the yurucommu family."
+    "en": "A talk-first messaging app for the Yurucommu family with DMs, community chat, stories, and ActivityPub federation."
   },
   "badge": {
     "ja": "すぐ試せる",

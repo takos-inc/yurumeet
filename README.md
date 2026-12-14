@@ -4,6 +4,8 @@ Yurumeet is the talk-first full-stack messaging app for the Yurucommu family (`y
 
 It bundles a SolidJS talk-first UI with the shared `@takosjp/yurucommu-core` backend engine and `@takosjp/yurucommu-api` typed client SDK into a single-origin application supporting DMs, community chats, timeline, stories, notifications, search, profiles, and ActivityPub federation.
 
+Repository: <https://github.com/takos-inc/yurumeet>
+
 ## Features
 
 - Talk-first DMs and community chat UI paired with timeline, stories, bookmarks, notifications, search, and profiles
@@ -13,21 +15,41 @@ It bundles a SolidJS talk-first UI with the shared `@takosjp/yurucommu-core` bac
 
 ## Launch Configurations
 
-| Target                        | Entry Point                                                                      | Storage & Runtime                                                     |
-| ----------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Local development (mock)      | `bun run dev:mock`                                                               | In-memory mock API + Vite on `http://localhost:5174`                  |
-| Local development (real API)  | `bun run dev` + [`.env.example`](.env.example)                                   | Vite on `http://localhost:5174` proxying to `YURUME_DEV_PROXY_TARGET` |
-| Docker Compose (self-host)    | [`deploy/docker/`](deploy/docker/README.md)                                      | Bun server + SQLite WAL + persistent volume (`/data`)                 |
-| Takoform Edge v1 / Takoserver | [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md)                  | Takoform v1 Host using `takos-inc/edge` `1.0.1`                       |
-| Cloudflare Workers (OpenTofu) | [`deploy/cloudflare/`](deploy/cloudflare/README.md) or root [`main.tf`](main.tf) | Your Cloudflare D1, R2, Workers KV, and Queues                        |
-| Cloudflare Workers (Wrangler) | [`wrangler.jsonc`](wrangler.jsonc)                                               | Existing Cloudflare D1, R2, Workers KV, and Queues                    |
+| Target                        | Entry Point                                                                      | Storage & Runtime                                                           |
+| ----------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Takoform Edge v1 / Takoserver | [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md)                  | Takoform v1 Host using `takos-inc/edge` `1.0.1` (pinned `v0.2.1` manifests) |
+| Local development (mock)      | `bun run dev:mock`                                                               | In-memory mock API + Vite on `http://localhost:5174`                        |
+| Local development (real API)  | `bun run dev` + [`.env.example`](.env.example)                                   | Vite on `http://localhost:5174` proxying to `YURUME_DEV_PROXY_TARGET`       |
+| Docker Compose (self-host)    | [`deploy/docker/`](deploy/docker/README.md)                                      | Bun server + SQLite WAL + persistent volume (`/data`)                       |
+| Cloudflare Workers (OpenTofu) | [`deploy/cloudflare/`](deploy/cloudflare/README.md) or root [`main.tf`](main.tf) | Your Cloudflare D1, R2, Workers KV, and Queues                              |
+| Cloudflare Workers (Wrangler) | [`wrangler.jsonc`](wrangler.jsonc)                                               | Existing Cloudflare D1, R2, Workers KV, and Queues                          |
 
-### 1. Local Development
+### 1. Takoform Edge v1 / Takoserver
+
+Deploy onto any Takoform v1 (`takoform.com/v1`) Host implementing Edge Forms `1.0.0` (including managed Takoserver at `https://api.takoserver.com`) using [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md) (`takos-inc/edge` `1.0.1`, matching [`.well-known/tcs.json`](.well-known/tcs.json)):
+
+- `deploy/takoform-edge-v1/variables.tf` pins the immutable `v0.2.1` `WorkerBundle/1.0.0` (`worker-manifest.json`) and `SQLiteMigrationSet/1.0.0` (`schema-manifest.json`) manifests by commit SHA and SHA-256 digest (direct HTTP 200, zero redirects, `identity` encoding). Override those variables only when deploying a custom build.
+- Export `TAKOFORM_ENDPOINT="https://api.takoserver.com"`, `TAKOFORM_TOKEN`, and `TAKOFORM_ALLOWANCE_ID` (required on Takoserver even within the `$1.50/month` free personal org credit), plus your sign-in/secret `TF_VAR_*` inputs, then run `tofu -chdir=deploy/takoform-edge-v1 apply`.
+- All secrets are delivered via write-only `private_inputs_wo` and never persisted in `edge_worker_version` state.
+
+#### Legacy `deploy/takoform` Compatibility Tuple (Pending Live Qualification)
+
+Public Takosumi managed install links on the marketing site stay disabled until live create, rollback, and destroy qualification completes. The retained repository source tuple for the legacy managed module is:
+
+```json
+{
+  "url": "https://github.com/takos-inc/yurumeet.git",
+  "ref": "<verified-release-tag>",
+  "path": "deploy/takoform"
+}
+```
+
+### 2. Local Development
 
 Install [Bun](https://bun.sh/) (`>= 1.3`) and start Yurumeet with the built-in in-memory mock API:
 
 ```bash
-bun install
+bun install --frozen-lockfile
 bun run dev:mock
 ```
 
@@ -48,7 +70,7 @@ Development builds also resolve an alternate API origin in this precedence order
 
 When hosting the UI on a separate origin, add that origin to the server's `CSRF_ALLOWED_ORIGINS`.
 
-### 2. Docker Compose (Self-Host)
+### 3. Docker Compose (Self-Host)
 
 Run Yurumeet as a single non-root (`bun`) container backed by SQLite WAL and local object storage via the product-owned entrypoint (`deploy/docker/server.ts`), with automatic migrations and fail-closed secret/auth validation:
 
@@ -60,26 +82,6 @@ docker compose -f deploy/docker/compose.yml up -d --build
 ```
 
 The container binds `127.0.0.1:3000` by default (`YURUMEET_BIND_HOST`) and health-checks `/readyz`. Verify with `curl -fsS http://127.0.0.1:3000/readyz`. See [`deploy/docker/README.md`](deploy/docker/README.md).
-
-### 3. Takoform Edge v1 / Takoserver
-
-Deploy onto any Takoform v1 (`takoform.com/v1`) Host implementing Edge Forms `1.0.0` (including managed Takoserver at `https://api.takoserver.com`) using [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md) (`takos-inc/edge` `1.0.1`):
-
-- Build the Worker (`bun run build:takos-worker` -> `dist/takos-worker.js`) and host direct HTTP 200 strict JSON manifests (`worker-manifest.json` and `schema-manifest.json`, zero redirects, `identity` encoding).
-- Export `TAKOFORM_ENDPOINT="https://api.takoserver.com"`, `TAKOFORM_TOKEN`, and `TAKOFORM_ALLOWANCE_ID` (required on Takoserver even within the `$1.50/month` free personal org credit), plus `TF_VAR_*` inputs, then run `tofu -chdir=deploy/takoform-edge-v1 apply`.
-- All secrets are delivered via write-only `private_inputs_wo` and never persisted in `edge_worker_version` state.
-
-#### Takosumi Managed Install (Pending Live Qualification)
-
-Public Takosumi managed install links stay disabled until live create, rollback, and destroy qualification completes. The retained repository source tuple for the legacy managed module is:
-
-```json
-{
-  "url": "https://github.com/takos-inc/yurumeet.git",
-  "ref": "<verified-release-tag>",
-  "path": "deploy/takoform"
-}
-```
 
 ### 4. Cloudflare Workers (OpenTofu or Wrangler)
 
@@ -130,3 +132,8 @@ Official publications go through the single deploy entrypoint (`bun run deploy -
 - `bun run deploy -- yurumeet-worker` — code-only update of the maintainer Cloudflare Worker (strict JSON config via `YURUMEET_WRANGLER_CONFIG`, read-only D1 schema preflight, raw module SHA-256 readback)
 - `bun run deploy -- yurumeet-worker-release [--dry-run|--execute]` — immutable GitHub Release publication
 - `bun run deploy -- yurumeet-site --environment=integration|production` — `yurumeet.com` landing page publication (see [`site/DEPLOY.md`](site/DEPLOY.md))
+
+## Security & License
+
+- **Security**: Authentication and secrets fail closed across Edge v1, Docker, and Cloudflare deployments; `ENCRYPTION_KEY`, `YURUCOMMU_SESSION_HASH_SALT`, and auth credentials are delivered via write-only `private_inputs_wo` on Edge v1. See [`SECURITY.md`](SECURITY.md) for vulnerability reporting.
+- **License**: AGPL-3.0-only. See [`LICENSE`](LICENSE).

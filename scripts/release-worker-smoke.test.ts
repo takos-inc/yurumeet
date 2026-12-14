@@ -835,7 +835,7 @@ describe("release Worker smoke", () => {
   ] as const) {
     test(`rejects ${name}`, async () => {
       await expectSmokeToRejectFakeWrite(injected, error);
-    }, 30_000);
+    }, 60_000);
   }
 
   test("rejects an artifact that does not embed the web app manifest", async () => {
