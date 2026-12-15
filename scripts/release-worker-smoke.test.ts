@@ -10,12 +10,16 @@ import { build, stop } from "esbuild";
 import { contentTypeFor, createEntrySource } from "./build-takos-worker.ts";
 import { PRODUCT_WIRE_IDENTITY } from "../src/product-identity.ts";
 import {
+  assertClosedD1SeedUnchanged,
   assertClosedStoreInventoriesEqual,
+  cloneClosedD1Seed,
   cloneClosedStores,
   dataSnapshot,
   inventoryClosedStores,
+  qualifyStorageRestore,
 } from "./release-storage-restore.mjs";
 import type {
+  ClosedD1Seed,
   SnapshotBatchResult,
   SnapshotStatement,
 } from "./release-storage-restore.mjs";
@@ -23,8 +27,9 @@ import type {
 const repo = new URL("../", import.meta.url).pathname;
 const temporaryDirectories: string[] = [];
 const smokeChildDeadlineMs = 30_000;
-// The normal smoke runs five native stages. Let its 120s supervisor finish
-// process-group termination and pipe draining before the outer Bun timeout.
+// The normal smoke prepares one closed 35-migration D1 seed and runs five
+// native stages. Let its 120s supervisor finish process-group termination and
+// pipe draining before the outer Bun timeout.
 const qualifyingSmokeChildDeadlineMs = 120_000 + 5_000;
 const fixtureOrigin = "https://release-smoke.yurumeet.invalid";
 const smokeHtml =
@@ -209,6 +214,347 @@ describe("closed snapshot inventory validation", () => {
       requireSmokeProcessExit(result, elapsedMs, deadlineMs),
     ).toThrow("did not complete");
   });
+});
+
+async function syntheticClosedD1SeedFixture() {
+  const directory = await mkdtemp(join(tmpdir(), "yurumeet-d1-seed-test-"));
+  temporaryDirectories.push(directory);
+  const paths = {
+    d1: join(directory, "d1"),
+    kv: join(directory, "kv"),
+    r2: join(directory, "r2"),
+  };
+  for (const [name, path] of Object.entries(paths)) {
+    await mkdir(path, { recursive: true });
+    await writeFile(join(path, `${name}.sqlite`), `native-${name}-seed-bytes`);
+  }
+  const inventory = inventoryClosedStores(paths).d1;
+  const schemaSha256 = `sha256:${createHash("sha256")
+    .update(
+      readFileSync(join(repo, "deploy/takoform/migrations/schema-bundle.json")),
+    )
+    .digest("hex")}`;
+  const zeroDigest = `sha256:${"a".repeat(64)}`;
+  const seed: ClosedD1Seed = {
+    rootDir: directory,
+    d1Path: paths.d1,
+    databaseId: "yurumeet-d1-seed-test-id",
+    schemaSha256,
+    migrationCount: 35,
+    schemaFingerprintSha256: zeroDigest,
+    relationshipsFingerprintSha256: zeroDigest,
+    dataFingerprintSha256: zeroDigest,
+    inventory,
+    dispose() {},
+  };
+  return { directory, seed };
+}
+
+describe("closed D1 schema seed", () => {
+  test("clones a closed D1 seed byte-identically and isolates clone mutations", async () => {
+    const { directory, seed } = await syntheticClosedD1SeedFixture();
+    const first = cloneClosedD1Seed(seed, join(directory, "clone-1"));
+    const second = cloneClosedD1Seed(seed, join(directory, "clone-2"));
+    expect(first.databaseId).toBe(seed.databaseId);
+    expect(first.inventory).toEqual(seed.inventory);
+    expect(second.inventory).toEqual(seed.inventory);
+    await writeFile(join(first.path, "d1.sqlite"), "mutated-clone-bytes");
+    expect(() => assertClosedD1SeedUnchanged(seed)).not.toThrow();
+    expect(await Bun.file(join(second.path, "d1.sqlite")).text()).toBe(
+      "native-d1-seed-bytes",
+    );
+  });
+
+  test("refuses drifted seeds, invalid metadata, existing clone targets, and mismatched schema digests", async () => {
+    const { directory, seed } = await syntheticClosedD1SeedFixture();
+    const existingTarget = join(directory, "already-exists");
+    await mkdir(existingTarget);
+    expect(() => cloneClosedD1Seed(seed, existingTarget)).toThrow(
+      "d1-seed-clone-destination-exists",
+    );
+    expect(() =>
+      assertClosedD1SeedUnchanged({ ...seed, migrationCount: 34 }),
+    ).toThrow("d1-seed-invalid");
+
+    const artifactPath = join(directory, "dummy-worker.js");
+    await writeFile(artifactPath, "export default {};\n");
+    const artifactSha256 = `sha256:${createHash("sha256")
+      .update(await Bun.file(artifactPath).bytes())
+      .digest("hex")}`;
+    await expect(
+      qualifyStorageRestore({
+        artifactPath,
+        artifactSha256,
+        repoRoot: repo,
+        wranglerConfig: {
+          compatibility_date: "2026-01-01",
+          compatibility_flags: ["nodejs_compat"],
+        },
+        d1Seed: { ...seed, schemaSha256: `sha256:${"0".repeat(64)}` },
+      }),
+    ).rejects.toThrow("d1-seed-schema-bundle-mismatch");
+
+    await writeFile(join(seed.d1Path, "d1.sqlite"), "drifted-d1-seed-bytes");
+    expect(() => assertClosedD1SeedUnchanged(seed)).toThrow(
+      "d1-seed-closed-inventory-mismatch",
+    );
+    expect(() => cloneClosedD1Seed(seed, join(directory, "clone-3"))).toThrow(
+      "d1-seed-closed-inventory-mismatch",
+    );
+  });
+
+  test("refuses closed D1 seeds containing WAL/SHM/journal sidecars or missing sqlite files", async () => {
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const { directory, seed } = await syntheticClosedD1SeedFixture();
+      const sidecarDir = join(directory, `with${suffix}`);
+      await mkdir(sidecarDir, { recursive: true });
+      await writeFile(join(sidecarDir, "d1.sqlite"), "native-d1-seed-bytes");
+      await writeFile(join(sidecarDir, `d1.sqlite${suffix}`), "sidecar");
+      const sidecarInventory = inventoryClosedStores({
+        d1: sidecarDir,
+        kv: join(directory, "kv"),
+        r2: join(directory, "r2"),
+      }).d1;
+      const sidecarSeed: ClosedD1Seed = {
+        ...seed,
+        d1Path: sidecarDir,
+        inventory: sidecarInventory,
+      };
+      expect(() => assertClosedD1SeedUnchanged(sidecarSeed)).toThrow(
+        "d1-seed-invalid",
+      );
+      expect(() =>
+        cloneClosedD1Seed(sidecarSeed, join(directory, `clone${suffix}`)),
+      ).toThrow("d1-seed-invalid");
+    }
+
+    const { directory, seed } = await syntheticClosedD1SeedFixture();
+    const nonSqliteDir = join(directory, "no-sqlite");
+    await mkdir(nonSqliteDir, { recursive: true });
+    await writeFile(join(nonSqliteDir, "notes.txt"), "not-a-sqlite-db");
+    const nonSqliteInventory = inventoryClosedStores({
+      d1: nonSqliteDir,
+      kv: join(directory, "kv"),
+      r2: join(directory, "r2"),
+    }).d1;
+    const nonSqliteSeed: ClosedD1Seed = {
+      ...seed,
+      d1Path: nonSqliteDir,
+      inventory: nonSqliteInventory,
+    };
+    expect(() => assertClosedD1SeedUnchanged(nonSqliteSeed)).toThrow(
+      "d1-seed-invalid",
+    );
+    expect(() =>
+      cloneClosedD1Seed(nonSqliteSeed, join(directory, "clone-no-sqlite")),
+    ).toThrow("d1-seed-invalid");
+  });
+
+  test("builds a checkpointed 35-migration closed D1 seed under Node, isolates clones, and rejects tampered fingerprints", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "yurumeet-d1-seed-native-test-"),
+    );
+    temporaryDirectories.push(directory);
+    const dummyArtifactPath = join(directory, "dummy-worker.js");
+    await writeFile(dummyArtifactPath, "export default {};\n");
+    const dummyArtifactSha256 = `sha256:${createHash("sha256")
+      .update(await Bun.file(dummyArtifactPath).bytes())
+      .digest("hex")}`;
+    const probePath = join(directory, "probe-d1-seed.mjs");
+    await writeFile(
+      probePath,
+      `
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const repoRoot = ${JSON.stringify(repo)};
+const workDir = ${JSON.stringify(directory)};
+const artifactPath = ${JSON.stringify(dummyArtifactPath)};
+const artifactSha256 = ${JSON.stringify(dummyArtifactSha256)};
+const requireFromRepo = createRequire(join(repoRoot, "package.json"));
+const { Miniflare } = await import(
+  pathToFileURL(requireFromRepo.resolve("miniflare")).href
+);
+const { unstable_readConfig } = await import(
+  pathToFileURL(requireFromRepo.resolve("wrangler")).href
+);
+const { createManagedNativeRuntime } = await import(
+  pathToFileURL(join(repoRoot, "scripts/native-runtime-stdio.mjs")).href
+);
+const {
+  assertClosedD1SeedUnchanged,
+  cloneClosedD1Seed,
+  createClosedD1Seed,
+  dataSnapshot,
+  qualifyStorageRestore,
+} = await import(
+  pathToFileURL(join(repoRoot, "scripts/release-storage-restore.mjs")).href
+);
+
+const wranglerConfig = unstable_readConfig(
+  { config: resolve(repoRoot, "wrangler.jsonc") },
+  { hideWarnings: true },
+);
+const seed = await createClosedD1Seed({ repoRoot, wranglerConfig });
+let clone1Runtime;
+let clone2Runtime;
+let primaryFailed = false;
+try {
+  const clone1 = cloneClosedD1Seed(seed, join(workDir, "clone-1"));
+  const clone2 = cloneClosedD1Seed(seed, join(workDir, "clone-2"));
+  clone1Runtime = createManagedNativeRuntime(
+    (handleRuntimeStdio) =>
+      new Miniflare({
+        modules: true,
+        script: "export default {}",
+        compatibilityDate: wranglerConfig.compatibility_date,
+        compatibilityFlags: wranglerConfig.compatibility_flags,
+        cf: false,
+        d1Databases: { DB: { id: clone1.databaseId } },
+        d1Persist: clone1.path,
+        handleRuntimeStdio,
+      }),
+  );
+  await clone1Runtime.worker.ready;
+  const db1 = await clone1Runtime.worker.getD1Database("DB");
+  const snap1 = await dataSnapshot(db1);
+  if (
+    snap1.schemaSha256 !== seed.schemaFingerprintSha256 ||
+    snap1.relationshipsSha256 !== seed.relationshipsFingerprintSha256 ||
+    snap1.dataSha256 !== seed.dataFingerprintSha256
+  ) {
+    throw new Error("clone1 snapshot diverged from seed");
+  }
+  await db1
+    .prepare(
+      "INSERT INTO actors (ap_id, preferred_username, inbox, outbox, followers_url, following_url, public_key_pem, private_key_pem) VALUES ('https://a.invalid/u/1','u1','https://a.invalid/i','https://a.invalid/o','https://a.invalid/f','https://a.invalid/g','pk','sk')",
+    )
+    .run();
+  const closing1 = clone1Runtime;
+  clone1Runtime = undefined;
+  await closing1.dispose();
+
+  assertClosedD1SeedUnchanged(seed);
+
+  clone2Runtime = createManagedNativeRuntime(
+    (handleRuntimeStdio) =>
+      new Miniflare({
+        modules: true,
+        script: "export default {}",
+        compatibilityDate: wranglerConfig.compatibility_date,
+        compatibilityFlags: wranglerConfig.compatibility_flags,
+        cf: false,
+        d1Databases: { DB: { id: clone2.databaseId } },
+        d1Persist: clone2.path,
+        handleRuntimeStdio,
+      }),
+  );
+  await clone2Runtime.worker.ready;
+  const db2 = await clone2Runtime.worker.getD1Database("DB");
+  const actors2 = await db2
+    .prepare("SELECT COUNT(*) AS count FROM actors")
+    .first();
+  if (actors2?.count !== 0) {
+    throw new Error("clone2 was not isolated from clone1 mutation");
+  }
+  const closing2 = clone2Runtime;
+  clone2Runtime = undefined;
+  await closing2.dispose();
+
+  const tamperedDigest = "sha256:" + "f".repeat(64);
+  const tamperedErrors = [];
+  for (const field of ["dataFingerprintSha256", "schemaFingerprintSha256"]) {
+    let caught;
+    try {
+      await qualifyStorageRestore({
+        artifactPath,
+        artifactSha256,
+        repoRoot,
+        wranglerConfig,
+        d1Seed: { ...seed, [field]: tamperedDigest },
+      });
+    } catch (error) {
+      caught = error instanceof Error ? error.message : String(error);
+    }
+    tamperedErrors.push({ field, caught });
+  }
+
+  const seedRoot = seed.rootDir;
+  const hasWalSidecars = seed.inventory.files.some(
+    (file) =>
+      file.path.endsWith("-wal") ||
+      file.path.endsWith("-shm") ||
+      file.path.endsWith("-journal"),
+  );
+  seed.dispose();
+  process.stdout.write(
+    JSON.stringify({
+      migrationCount: seed.migrationCount,
+      fileCount: seed.inventory.fileCount,
+      hasWalSidecars,
+      disposedRemovedRoot: !existsSync(seedRoot),
+      tamperedErrors,
+    }) + "\\n",
+  );
+} catch (error) {
+  primaryFailed = true;
+  throw error;
+} finally {
+  let cleanupError;
+  for (const runtime of [clone2Runtime, clone1Runtime]) {
+    if (!runtime) continue;
+    try {
+      await runtime.dispose();
+    } catch (error) {
+      cleanupError ??= error;
+    }
+  }
+  try {
+    seed.dispose();
+  } catch (error) {
+    cleanupError ??= error;
+  }
+  if (cleanupError !== undefined) {
+    if (!primaryFailed) throw cleanupError;
+    process.stderr.write(\`d1-seed probe cleanup also failed: \${cleanupError}\\n\`);
+  }
+}
+`,
+    );
+    const started = performance.now();
+    const result = Bun.spawnSync(["node", probePath], {
+      cwd: repo,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: smokeChildDeadlineMs,
+    });
+    requireSmokeProcessExit(
+      result,
+      Math.round(performance.now() - started),
+      smokeChildDeadlineMs,
+    );
+    if (result.exitCode !== 0) {
+      throw new Error(`D1 seed probe failed: ${result.stderr.toString()}`);
+    }
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      migrationCount: 35,
+      fileCount: expect.any(Number),
+      hasWalSidecars: false,
+      disposedRemovedRoot: true,
+      tamperedErrors: [
+        {
+          field: "dataFingerprintSha256",
+          caught: "storage restore d1-seed-snapshot-mismatch",
+        },
+        {
+          field: "schemaFingerprintSha256",
+          caught: "storage restore d1-seed-snapshot-mismatch",
+        },
+      ],
+    });
+  }, 30_000);
 });
 
 async function applicationDatabaseFixture(complete = false) {

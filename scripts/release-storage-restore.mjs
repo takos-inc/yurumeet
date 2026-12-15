@@ -149,6 +149,260 @@ export function assertClosedStoreInventoriesEqual(expected, actual) {
   }
 }
 
+function assertClosedDirectoryInventoryEqual(expected, actual, label) {
+  requireEffect(
+    validInventoryStore(expected) &&
+      validInventoryStore(actual) &&
+      JSON.stringify(expected) === JSON.stringify(actual),
+    `${label}-closed-inventory-mismatch`,
+  );
+}
+
+function hasDisallowedSqliteSidecar(path) {
+  return (
+    path.endsWith("-wal") || path.endsWith("-shm") || path.endsWith("-journal")
+  );
+}
+
+function validClosedD1SeedInventory(inventory) {
+  return (
+    validInventoryStore(inventory) &&
+    inventory.fileCount > 0 &&
+    inventory.totalBytes > 0 &&
+    inventory.files.some((file) => file.path.endsWith(".sqlite")) &&
+    inventory.files.every((file) => !hasDisallowedSqliteSidecar(file.path))
+  );
+}
+
+async function loadSqliteOpener() {
+  if (typeof Bun !== "undefined") {
+    const { Database } = await import("bun:sqlite");
+    return (path) => {
+      const database = new Database(path);
+      return {
+        all(sql) {
+          return database.query(sql).all();
+        },
+        close() {
+          database.close();
+        },
+      };
+    };
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  return (path) => {
+    const database = new DatabaseSync(path);
+    return {
+      all(sql) {
+        return database.prepare(sql).all();
+      },
+      close() {
+        database.close();
+      },
+    };
+  };
+}
+
+async function checkpointClosedSqliteDirectory(root) {
+  const openSqlite = await loadSqliteOpener();
+  let sqliteFiles = 0;
+  function walk(relative) {
+    for (const entry of readdirSync(join(root, relative), {
+      withFileTypes: true,
+    })) {
+      const child = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(child);
+      } else if (entry.isFile() && entry.name.endsWith(".sqlite")) {
+        sqliteFiles += 1;
+        const database = openSqlite(join(root, child));
+        let checkpointFailed = false;
+        try {
+          const rows = database.all("PRAGMA wal_checkpoint(TRUNCATE)");
+          requireEffect(
+            rows.length === 1 &&
+              rows[0]?.busy === 0 &&
+              rows[0]?.log === rows[0]?.checkpointed,
+            "d1-seed-wal-checkpoint",
+          );
+        } catch (error) {
+          checkpointFailed = true;
+          throw error;
+        } finally {
+          try {
+            database.close();
+          } catch (error) {
+            if (!checkpointFailed) throw error;
+            process.stderr.write(
+              `d1-seed sqlite close also failed: ${error}\n`,
+            );
+          }
+        }
+      }
+    }
+  }
+  walk("");
+  requireEffect(sqliteFiles > 0, "d1-seed-sqlite-missing");
+}
+
+function validClosedD1Seed(seed) {
+  return Boolean(
+    seed &&
+    typeof seed.d1Path === "string" &&
+    seed.d1Path.length > 0 &&
+    typeof seed.databaseId === "string" &&
+    seed.databaseId.length > 0 &&
+    typeof seed.schemaSha256 === "string" &&
+    /^sha256:[0-9a-f]{64}$/.test(seed.schemaSha256) &&
+    seed.migrationCount === 35 &&
+    typeof seed.schemaFingerprintSha256 === "string" &&
+    /^sha256:[0-9a-f]{64}$/.test(seed.schemaFingerprintSha256) &&
+    typeof seed.relationshipsFingerprintSha256 === "string" &&
+    /^sha256:[0-9a-f]{64}$/.test(seed.relationshipsFingerprintSha256) &&
+    typeof seed.dataFingerprintSha256 === "string" &&
+    /^sha256:[0-9a-f]{64}$/.test(seed.dataFingerprintSha256) &&
+    validClosedD1SeedInventory(seed.inventory),
+  );
+}
+
+/** Verify a closed D1 seed directory has not drifted since creation. */
+export function assertClosedD1SeedUnchanged(seed) {
+  requireEffect(validClosedD1Seed(seed), "d1-seed-invalid");
+  assertClosedDirectoryInventoryEqual(
+    seed.inventory,
+    inventoryDirectory(seed.d1Path),
+    "d1-seed",
+  );
+}
+
+/**
+ * Apply the full 35-migration product bundle once onto a real empty Miniflare
+ * D1 database, verify its complete schema/FK snapshot, close the runtime, and
+ * checkpoint SQLite WAL so isolated stages can clone the closed D1 seed.
+ */
+export async function createClosedD1Seed({
+  repoRoot,
+  wranglerConfig,
+  databaseId = `yurumeet-d1-seed-${randomUUID()}`,
+}) {
+  requireEffect(
+    typeof repoRoot === "string" &&
+      typeof wranglerConfig?.compatibility_date === "string" &&
+      Array.isArray(wranglerConfig.compatibility_flags) &&
+      typeof databaseId === "string" &&
+      databaseId.length > 0,
+    "d1-seed-input",
+  );
+  const rootDir = mkdtempSync(join(tmpdir(), "yurumeet-d1-seed-"));
+  const d1Path = join(rootDir, "d1");
+  let managed;
+  let primaryFailure = false;
+  try {
+    mkdirSync(d1Path, { recursive: true });
+    managed = createManagedNativeRuntime(
+      (handleRuntimeStdio) =>
+        new Miniflare({
+          modules: true,
+          script: "export default {}",
+          compatibilityDate: wranglerConfig.compatibility_date,
+          compatibilityFlags: wranglerConfig.compatibility_flags,
+          cf: false,
+          d1Databases: { DB: { id: databaseId } },
+          d1Persist: d1Path,
+          handleRuntimeStdio,
+        }),
+    );
+    await managed.worker.ready;
+    const db = await managed.worker.getD1Database("DB");
+    const schema = await applySchema(db, repoRoot);
+    const initialSnapshot = await dataSnapshot(db);
+    requireEffect(
+      initialSnapshot.counts.actors === 0 &&
+        initialSnapshot.counts.sessions === 0 &&
+        initialSnapshot.counts.objects === 0 &&
+        initialSnapshot.counts.media_uploads === 0,
+      "d1-seed-fresh-schema-empty",
+    );
+    const closing = managed;
+    managed = undefined;
+    await closing.dispose();
+    await checkpointClosedSqliteDirectory(d1Path);
+    const inventory = inventoryDirectory(d1Path);
+    requireEffect(
+      inventory.fileCount > 0 && inventory.totalBytes > 0,
+      "d1-seed-empty",
+    );
+    requireEffect(
+      inventory.files.some((file) => file.path.endsWith(".sqlite")),
+      "d1-seed-sqlite-missing",
+    );
+    requireEffect(
+      inventory.files.every((file) => !hasDisallowedSqliteSidecar(file.path)),
+      "d1-seed-uncheckpointed-sidecar",
+    );
+    return {
+      rootDir,
+      d1Path,
+      databaseId,
+      schemaSha256: schema.schemaSha256,
+      migrationCount: schema.migrationCount,
+      schemaFingerprintSha256: initialSnapshot.schemaSha256,
+      relationshipsFingerprintSha256: initialSnapshot.relationshipsSha256,
+      dataFingerprintSha256: initialSnapshot.dataSha256,
+      inventory,
+      dispose() {
+        rmSync(rootDir, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    primaryFailure = true;
+    throw error;
+  } finally {
+    let cleanupError;
+    if (managed) {
+      try {
+        await managed.dispose();
+      } catch (error) {
+        cleanupError ??= error;
+      }
+    }
+    if (primaryFailure) {
+      try {
+        rmSync(rootDir, { recursive: true, force: true });
+      } catch (error) {
+        cleanupError ??= error;
+      }
+    }
+    if (cleanupError !== undefined) {
+      if (!primaryFailure) throw cleanupError;
+      process.stderr.write(`d1-seed cleanup also failed: ${cleanupError}\n`);
+    }
+  }
+}
+
+/** Clone a closed pre-migrated D1 seed into a fresh path and prove every copied file. */
+export function cloneClosedD1Seed(seed, destinationPath) {
+  assertClosedD1SeedUnchanged(seed);
+  requireEffect(
+    typeof destinationPath === "string" &&
+      destinationPath.length > 0 &&
+      !existsSync(destinationPath),
+    "d1-seed-clone-destination-exists",
+  );
+  cpSync(seed.d1Path, destinationPath, {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+  });
+  const inventory = inventoryDirectory(destinationPath);
+  assertClosedDirectoryInventoryEqual(
+    seed.inventory,
+    inventory,
+    "d1-seed-clone",
+  );
+  return { path: destinationPath, databaseId: seed.databaseId, inventory };
+}
+
 /** Clone a closed snapshot into a fresh root and prove every copied file. */
 export function cloneClosedStores(
   sourcePaths,
@@ -800,6 +1054,7 @@ export async function qualifyStorageRestore({
   repoRoot,
   wranglerConfig,
   authentication = "password",
+  d1Seed,
 }) {
   requireEffect(
     typeof artifactPath === "string" &&
@@ -817,6 +1072,18 @@ export async function qualifyStorageRestore({
     authentication === "password" || authentication === "oidc",
     "supported-authentication-fixture",
   );
+  if (d1Seed !== undefined) {
+    assertClosedD1SeedUnchanged(d1Seed);
+    const currentSchemaSha256 = sha256(
+      readFileSync(
+        resolve(repoRoot, "deploy/takoform/migrations/schema-bundle.json"),
+      ),
+    );
+    requireEffect(
+      d1Seed.schemaSha256 === currentSchemaSha256,
+      "d1-seed-schema-bundle-mismatch",
+    );
+  }
   const issuer =
     authentication === "oidc"
       ? await createSyntheticRestoreIssuer({
@@ -824,14 +1091,6 @@ export async function qualifyStorageRestore({
           need: requireEffect,
         })
       : undefined;
-  const fixtureRoot = mkdtempSync(join(tmpdir(), "yurumeet-storage-restore-"));
-  const originalPaths = storePaths(join(fixtureRoot, "original"));
-  const ids = Object.fromEntries(
-    STORE_NAMES.map((name) => [
-      name,
-      `yurumeet-restore-${randomUUID()}-${name}`,
-    ]),
-  );
   const outbound = { blockedFetches: 0 };
   let diagnosticBytes = 0;
   const diagnostics = issuer
@@ -847,10 +1106,32 @@ export async function qualifyStorageRestore({
         },
       })
     : undefined;
+  const fixtureRoot = mkdtempSync(join(tmpdir(), "yurumeet-storage-restore-"));
   let original;
   let clone;
   let primaryFailure = false;
   try {
+    const originalRoot = join(fixtureRoot, "original");
+    let originalPaths;
+    if (d1Seed !== undefined) {
+      mkdirSync(originalRoot, { recursive: true });
+      const clonedD1 = cloneClosedD1Seed(d1Seed, join(originalRoot, "d1"));
+      const kvPath = join(originalRoot, "kv");
+      const r2Path = join(originalRoot, "r2");
+      mkdirSync(kvPath, { recursive: true });
+      mkdirSync(r2Path, { recursive: true });
+      originalPaths = { d1: clonedD1.path, kv: kvPath, r2: r2Path };
+    } else {
+      originalPaths = storePaths(originalRoot);
+    }
+    const ids = {
+      d1:
+        d1Seed !== undefined
+          ? d1Seed.databaseId
+          : `yurumeet-restore-${randomUUID()}-d1`,
+      kv: `yurumeet-restore-${randomUUID()}-kv`,
+      r2: `yurumeet-restore-${randomUUID()}-r2`,
+    };
     original = nativeWorker(
       artifactPath,
       originalPaths,
@@ -862,8 +1143,23 @@ export async function qualifyStorageRestore({
     );
     await original.worker.ready;
     const first = await handles(original.worker);
-    const schema = await applySchema(first.db, repoRoot);
+    const schema =
+      d1Seed !== undefined
+        ? {
+            schemaSha256: d1Seed.schemaSha256,
+            migrationCount: d1Seed.migrationCount,
+          }
+        : await applySchema(first.db, repoRoot);
     const preFixture = await dataSnapshot(first.db);
+    if (d1Seed !== undefined) {
+      requireEffect(
+        preFixture.schemaSha256 === d1Seed.schemaFingerprintSha256 &&
+          preFixture.relationshipsSha256 ===
+            d1Seed.relationshipsFingerprintSha256 &&
+          preFixture.dataSha256 === d1Seed.dataFingerprintSha256,
+        "d1-seed-snapshot-mismatch",
+      );
+    }
     requireEffect(
       preFixture.counts.actors === 0 &&
         preFixture.counts.sessions === 0 &&
@@ -1077,6 +1373,9 @@ export async function qualifyStorageRestore({
       closedStores,
       inventoryClosedStores(originalPaths),
     );
+    if (d1Seed !== undefined) {
+      assertClosedD1SeedUnchanged(d1Seed);
+    }
     requireEffect(outbound.blockedFetches === 0, "outbound-fetch-attempted");
     return {
       kind: "yurumeet.native-storage-restore@v1",

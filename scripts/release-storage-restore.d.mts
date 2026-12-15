@@ -94,6 +94,39 @@ export type StorageRestoreReceipt = {
   scope: string;
 };
 
+export type ClosedD1Seed = {
+  rootDir: string;
+  d1Path: string;
+  databaseId: string;
+  schemaSha256: string;
+  migrationCount: number;
+  schemaFingerprintSha256: string;
+  relationshipsFingerprintSha256: string;
+  dataFingerprintSha256: string;
+  inventory: ClosedStoreInventory;
+  dispose(): void;
+};
+
+export declare function createClosedD1Seed(args: {
+  repoRoot: string;
+  wranglerConfig: {
+    compatibility_date: string;
+    compatibility_flags: string[];
+  };
+  databaseId?: string;
+}): Promise<ClosedD1Seed>;
+
+export declare function assertClosedD1SeedUnchanged(seed: ClosedD1Seed): void;
+
+export declare function cloneClosedD1Seed(
+  seed: ClosedD1Seed,
+  destinationPath: string,
+): {
+  path: string;
+  databaseId: string;
+  inventory: ClosedStoreInventory;
+};
+
 export declare function qualifyStorageRestore(args: {
   artifactPath: string;
   artifactSha256: string;
@@ -103,4 +136,5 @@ export declare function qualifyStorageRestore(args: {
     compatibility_date: string;
     compatibility_flags: string[];
   };
+  d1Seed?: ClosedD1Seed;
 }): Promise<StorageRestoreReceipt>;
