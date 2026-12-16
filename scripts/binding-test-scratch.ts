@@ -17,5 +17,14 @@ export function bindingTestScratchRoot(): string | undefined {
 export async function nativeSmokeStorage(prefix: string) {
   const scratch = bindingTestScratchRoot();
   const rootPath = await mkdtemp(join(scratch ?? tmpdir(), prefix));
-  return scratch ? { rootPath, d1Persist: join(rootPath, "d1") } : { rootPath };
+  if (!scratch) return { rootPath };
+  // Miniflare otherwise puts Cache, KV and R2 metadata outside this
+  // disposable fixture even when rootPath and d1Persist are both set.
+  return {
+    rootPath,
+    d1Persist: join(rootPath, "d1"),
+    cachePersist: join(rootPath, "cache"),
+    kvPersist: join(rootPath, "kv"),
+    r2Persist: join(rootPath, "r2"),
+  };
 }
