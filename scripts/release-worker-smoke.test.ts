@@ -8,7 +8,11 @@ import { Database } from "bun:sqlite";
 import { build, stop } from "esbuild";
 
 import { contentTypeFor, createEntrySource } from "./build-takos-worker.ts";
-import { bindingTestScratchRoot } from "./binding-test-scratch.ts";
+import {
+  bindingTestScratchRoot,
+  bindingTestPersistence,
+  newBindingTestDirectory,
+} from "./binding-test-scratch.ts";
 import { PRODUCT_WIRE_IDENTITY } from "../src/product-identity.ts";
 import {
   assertClosedD1SeedUnchanged,
@@ -108,7 +112,15 @@ async function smoke(
     ["node", childScript, artifactPath, `sha256:${digest}`],
     {
       cwd: repo,
-      ...(fixture ? { env: { ...process.env, TMPDIR: fixture } } : {}),
+      ...(fixture
+        ? {
+            env: {
+              ...process.env,
+              TMPDIR: fixture,
+              YURUMEET_TEST_BINDINGS_TMPDIR: fixture,
+            },
+          }
+        : {}),
       stdout: "pipe",
       stderr: "pipe",
       timeout: deadlineMs,
@@ -259,6 +271,33 @@ async function syntheticClosedD1SeedFixture() {
   };
   return { directory, seed };
 }
+
+test("release probes allocate independent stores without moving the supervisor or sources", async () => {
+  const before = tmpdir();
+  const parent = await mkdtemp(join(before, "yurumeet-scratch-case-"));
+  temporaryDirectories.push(parent);
+  const prior = process.env.YURUMEET_TEST_BINDINGS_TMPDIR;
+  try {
+    process.env.YURUMEET_TEST_BINDINGS_TMPDIR = "relative";
+    expect(() => newBindingTestDirectory("seed-")).toThrow(
+      "Native test scratch must be an absolute path",
+    );
+    process.env.YURUMEET_TEST_BINDINGS_TMPDIR = parent;
+    const first = newBindingTestDirectory("seed-"),
+      other = newBindingTestDirectory("seed-");
+    expect(first).not.toBe(other);
+    expect(first.startsWith(join(parent, "seed-"))).toBe(true);
+    expect(bindingTestPersistence(first)).toEqual({
+      defaultPersistRoot: join(first, "transient"),
+    });
+    expect(tmpdir()).toBe(before);
+    delete process.env.YURUMEET_TEST_BINDINGS_TMPDIR;
+    expect(bindingTestPersistence(first)).toEqual({});
+  } finally {
+    if (prior === undefined) delete process.env.YURUMEET_TEST_BINDINGS_TMPDIR;
+    else process.env.YURUMEET_TEST_BINDINGS_TMPDIR = prior;
+  }
+});
 
 describe("closed D1 schema seed", () => {
   test("clones a closed D1 seed byte-identically and isolates clone mutations", async () => {

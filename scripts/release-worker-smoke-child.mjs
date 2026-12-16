@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 
 import { createHash, pbkdf2Sync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, statSync } from "node:fs";
+import {
+  bindingTestPersistence,
+  newBindingTestDirectory,
+} from "./binding-test-scratch.ts";
 import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -353,7 +356,7 @@ async function smokeNativeWorker(
   sourceConfig,
   d1Seed,
 ) {
-  const stageRoot = mkdtempSync(join(tmpdir(), "yurumeet-smoke-worker-"));
+  const stageRoot = newBindingTestDirectory("yurumeet-smoke-worker-");
   let managed;
   let primaryFailed = false;
   try {
@@ -377,6 +380,7 @@ async function smokeNativeWorker(
           },
           d1Databases: { DB: { id: clonedD1.databaseId } },
           d1Persist: clonedD1.path,
+          ...bindingTestPersistence(stageRoot),
           kvNamespaces: ["KV"],
           r2Buckets: ["MEDIA"],
           queueProducers: ["DELIVERY_QUEUE", "DELIVERY_DLQ"],
@@ -542,6 +546,7 @@ function createSaltQualificationWorker(
     bindings,
     d1Databases: { DB: { id: d1DatabaseId } },
     d1Persist,
+    ...bindingTestPersistence(dirname(d1Persist)),
     kvNamespaces: ["KV"],
     r2Buckets: ["MEDIA"],
     outboundService: async () => {
@@ -560,7 +565,7 @@ async function withSaltQualificationWorker(
   d1Seed,
   run,
 ) {
-  const caseRoot = mkdtempSync(join(tmpdir(), "yurumeet-smoke-salt-"));
+  const caseRoot = newBindingTestDirectory("yurumeet-smoke-salt-");
   let managed;
   let primaryFailed = false;
   try {

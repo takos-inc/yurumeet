@@ -1,3 +1,4 @@
+import { mkdtempSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -10,6 +11,19 @@ export function bindingTestScratchRoot(): string | undefined {
     throw new Error("Native test scratch must be an absolute path");
   }
   return root;
+}
+
+// The release artifact and migration inputs stay in the checkout.
+export function newBindingTestDirectory(prefix: string) {
+  return mkdtempSync(join(bindingTestScratchRoot() ?? tmpdir(), prefix));
+}
+
+// Keep implicit cache and queue files outside the closed D1, KV and R2
+// inventories. Each workerd already has its own private parent directory.
+export function bindingTestPersistence(directory: string) {
+  return bindingTestScratchRoot()
+    ? { defaultPersistRoot: join(directory, "transient") }
+    : {};
 }
 
 // Each smoke already disposes workerd before removing this directory.

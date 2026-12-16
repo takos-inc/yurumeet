@@ -3,13 +3,15 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   statSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  bindingTestPersistence,
+  newBindingTestDirectory,
+} from "./binding-test-scratch.ts";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { FormData, Miniflare } from "miniflare";
@@ -293,7 +295,7 @@ export async function createClosedD1Seed({
       databaseId.length > 0,
     "d1-seed-input",
   );
-  const rootDir = mkdtempSync(join(tmpdir(), "yurumeet-d1-seed-"));
+  const rootDir = newBindingTestDirectory("yurumeet-d1-seed-");
   const d1Path = join(rootDir, "d1");
   let managed;
   let primaryFailure = false;
@@ -309,6 +311,7 @@ export async function createClosedD1Seed({
           cf: false,
           d1Databases: { DB: { id: databaseId } },
           d1Persist: d1Path,
+          ...bindingTestPersistence(rootDir),
           handleRuntimeStdio,
         }),
     );
@@ -482,6 +485,7 @@ function nativeWorker(
         compatibilityFlags: wranglerConfig.compatibility_flags,
         cf: false,
         d1Persist: paths.d1,
+        ...bindingTestPersistence(dirname(paths.d1)),
         kvPersist: paths.kv,
         r2Persist: paths.r2,
         handleRuntimeStdio,
@@ -1106,7 +1110,7 @@ export async function qualifyStorageRestore({
         },
       })
     : undefined;
-  const fixtureRoot = mkdtempSync(join(tmpdir(), "yurumeet-storage-restore-"));
+  const fixtureRoot = newBindingTestDirectory("yurumeet-storage-restore-");
   let original;
   let clone;
   let primaryFailure = false;
