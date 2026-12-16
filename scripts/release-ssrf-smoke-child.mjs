@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile, readdir, mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, readdir, rm, stat } from "node:fs/promises";
+import { nativeSmokeStorage } from "./binding-test-scratch.ts";
 import { basename, dirname, join, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -733,7 +733,8 @@ try {
   assert.equal(coreVersion, "4.2.1", "unexpected installed published Core");
   assert.equal(apiVersion, "4.2.1", "unexpected installed published API");
   const artifactHash = sha256(await readFile(artifact));
-  tempRoot = await mkdtemp(join(tmpdir(), "yurumeet-native-ssrf-"));
+  const storage = await nativeSmokeStorage("yurumeet-native-ssrf-");
+  tempRoot = storage.rootPath;
   phases.push("strict-config-runtime-compatibility-schema-preflight");
 
   phase = "two-native-peers";
@@ -754,7 +755,7 @@ try {
   runtime = createManagedNativeRuntime(
     (handleRuntimeStdio) =>
       new Miniflare({
-        rootPath: tempRoot,
+        ...storage,
         host: "127.0.0.1",
         port: 0,
         cf: false,

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, createSign, createVerify, randomBytes } from "node:crypto";
-import { readFile, mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { readFile, rm, stat } from "node:fs/promises";
+import { nativeSmokeStorage } from "./binding-test-scratch.ts";
+import { basename, dirname, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
@@ -547,7 +547,8 @@ try {
   const version = JSON.parse(
     await readFile(resolve(root, "package.json"), "utf8"),
   ).version;
-  tempRoot = await mkdtemp(join(tmpdir(), "yurumeet-foreign-wire-"));
+  const storage = await nativeSmokeStorage("yurumeet-foreign-wire-");
+  tempRoot = storage.rootPath;
   phase = "three-native-peers";
   const workers = names.map((name) => settings(name, config));
   const logDestination = new Writable({
@@ -559,7 +560,7 @@ try {
   runtime = createManagedNativeRuntime(
     (handleRuntimeStdio) =>
       new Miniflare({
-        rootPath: tempRoot,
+        ...storage,
         host: "127.0.0.1",
         port: 0,
         cf: false,

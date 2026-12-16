@@ -8,6 +8,7 @@ import { Database } from "bun:sqlite";
 import { build, stop } from "esbuild";
 
 import { contentTypeFor, createEntrySource } from "./build-takos-worker.ts";
+import { bindingTestScratchRoot } from "./binding-test-scratch.ts";
 import { PRODUCT_WIRE_IDENTITY } from "../src/product-identity.ts";
 import {
   assertClosedD1SeedUnchanged,
@@ -94,11 +95,20 @@ async function smoke(
 ) {
   const bytes = await Bun.file(artifactPath).bytes();
   const digest = createHash("sha256").update(bytes).digest("hex");
+  // Only the child creates disposable native-binding stores. Keep artifact
+  // generation, the parent and the release CLI on their normal filesystem.
+  const fixtureRoot = bindingTestScratchRoot();
+  let fixture: string | undefined;
+  if (fixtureRoot !== undefined) {
+    fixture = await mkdtemp(join(fixtureRoot, "yurumeet-native-test-"));
+    temporaryDirectories.push(fixture);
+  }
   const started = performance.now();
   const result = Bun.spawnSync(
     ["node", childScript, artifactPath, `sha256:${digest}`],
     {
       cwd: repo,
+      ...(fixture ? { env: { ...process.env, TMPDIR: fixture } } : {}),
       stdout: "pipe",
       stderr: "pipe",
       timeout: deadlineMs,
