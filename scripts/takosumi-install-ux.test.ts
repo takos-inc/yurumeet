@@ -67,7 +67,7 @@ const manifest = JSON.parse(manifestText) as {
 };
 const rootModule = manifest.install.modules["."];
 const managedModule = manifest.install.modules["deploy/takoform"];
-const edgeModule = manifest.install.modules["deploy/takoform-edge-v1"];
+const edgeModule = manifest.install.modules["deploy/takoform-edge-v2"];
 const rootModuleSource = await readFile(new URL("main.tf", rootUrl), "utf8");
 const rootOutputsSource = await readFile(
   new URL("outputs.tf", rootUrl),
@@ -82,11 +82,11 @@ const managedModuleOutputsSource = await readFile(
   "utf8",
 );
 const edgeModuleVariablesSource = await readFile(
-  new URL("deploy/takoform-edge-v1/variables.tf", rootUrl),
+  new URL("deploy/takoform-edge-v2/variables.tf", rootUrl),
   "utf8",
 );
 const edgeModuleOutputsSource = await readFile(
-  new URL("deploy/takoform-edge-v1/outputs.tf", rootUrl),
+  new URL("deploy/takoform-edge-v2/outputs.tf", rootUrl),
   "utf8",
 );
 const site = await readFile(new URL("site/index.html", rootUrl), "utf8");
@@ -286,7 +286,7 @@ describe("repository-owned Takosumi install UX", () => {
     expect(Object.keys(manifest.install.modules).sort()).toEqual([
       ".",
       "deploy/takoform",
-      "deploy/takoform-edge-v1",
+      "deploy/takoform-edge-v2",
     ]);
     expect(rootModule).toBeDefined();
     expect(managedModule).toBeDefined();

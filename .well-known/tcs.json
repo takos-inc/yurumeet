@@ -1,7 +1,7 @@
 {
   "schemaVersion": "tcs.repo/v1",
   "id": "yurumeet",
-  "modulePath": "deploy/takoform-edge-v1",
+  "modulePath": "deploy/takoform-edge-v2",
   "kind": "worker",
   "surface": "service",
   "provider": "edge",

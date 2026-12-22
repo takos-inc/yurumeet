@@ -15,22 +15,22 @@ Repository: <https://github.com/takos-inc/yurumeet>
 
 ## Launch Configurations
 
-| Target                        | Entry Point                                                                      | Storage & Runtime                                                           |
-| ----------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Takoform Edge v1 / Takoserver | [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md)                  | Takoform v1 Host using `takos-inc/edge` `1.0.1` (pinned `v0.2.1` manifests) |
-| Local development (mock)      | `bun run dev:mock`                                                               | In-memory mock API + Vite on `http://localhost:5174`                        |
-| Local development (real API)  | `bun run dev` + [`.env.example`](.env.example)                                   | Vite on `http://localhost:5174` proxying to `YURUME_DEV_PROXY_TARGET`       |
-| Docker Compose (self-host)    | [`deploy/docker/`](deploy/docker/README.md)                                      | Bun server + SQLite WAL + persistent volume (`/data`)                       |
-| Cloudflare Workers (OpenTofu) | [`deploy/cloudflare/`](deploy/cloudflare/README.md) or root [`main.tf`](main.tf) | Your Cloudflare D1, R2, Workers KV, and Queues                              |
-| Cloudflare Workers (Wrangler) | [`wrangler.jsonc`](wrangler.jsonc)                                               | Existing Cloudflare D1, R2, Workers KV, and Queues                          |
+| Target                        | Entry Point                                                                      | Storage & Runtime                                                            |
+| ----------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Takoform Edge v2 / Takoserver | [`deploy/takoform-edge-v2/`](deploy/takoform-edge-v2/README.md)                  | Takoform v1 Host using `takos-inc/edge` `~> 2.0` (native Edge Forms `2.0.0`) |
+| Local development (mock)      | `bun run dev:mock`                                                               | In-memory mock API + Vite on `http://localhost:5174`                         |
+| Local development (real API)  | `bun run dev` + [`.env.example`](.env.example)                                   | Vite on `http://localhost:5174` proxying to `YURUME_DEV_PROXY_TARGET`        |
+| Docker Compose (self-host)    | [`deploy/docker/`](deploy/docker/README.md)                                      | Bun server + SQLite WAL + persistent volume (`/data`)                        |
+| Cloudflare Workers (OpenTofu) | [`deploy/cloudflare/`](deploy/cloudflare/README.md) or root [`main.tf`](main.tf) | Your Cloudflare D1, R2, Workers KV, and Queues                               |
+| Cloudflare Workers (Wrangler) | [`wrangler.jsonc`](wrangler.jsonc)                                               | Existing Cloudflare D1, R2, Workers KV, and Queues                           |
 
-### 1. Takoform Edge v1 / Takoserver
+### 1. Takoform Edge v2 / Takoserver
 
-Deploy onto any Takoform v1 (`takoform.com/v1`) Host implementing Edge Forms `1.0.0` (including managed Takoserver at `https://api.takoserver.com`) using [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md) (`takos-inc/edge` `1.0.1`, matching [`.well-known/tcs.json`](.well-known/tcs.json)):
+Deploy onto any Takoform v1 (`takoform.com/v1`) Host implementing Edge Forms `2.0.0` (including Takoserver at `https://api.takoserver.com`) using [`deploy/takoform-edge-v2/`](deploy/takoform-edge-v2/README.md) (`takos-inc/edge` `~> 2.0`, matching [`.well-known/tcs.json`](.well-known/tcs.json)):
 
-- `deploy/takoform-edge-v1/variables.tf` pins the immutable `v0.2.1` `WorkerBundle/1.0.0` (`worker-manifest.json`) and `SQLiteMigrationSet/1.0.0` (`schema-manifest.json`) manifests by commit SHA and SHA-256 digest (direct HTTP 200, zero redirects, `identity` encoding). Override those variables only when deploying a custom build.
-- Export `TAKOFORM_ENDPOINT="https://api.takoserver.com"`, `TAKOFORM_TOKEN`, and `TAKOFORM_ALLOWANCE_ID` (required on Takoserver even within the `$1.50/month` free personal org credit), plus your sign-in/secret `TF_VAR_*` inputs, then run `tofu -chdir=deploy/takoform-edge-v1 apply`.
-- All secrets are delivered via write-only `private_inputs_wo` and never persisted in `edge_worker_version` state.
+- `deploy/takoform-edge-v2/variables.tf` pins the immutable `v0.2.0` `Worker/2.0.0` (`worker-manifest.json`) and `SQLiteMigration/2.0.0` (`schema-manifest.json`) manifests by URL and SHA-256 digest (direct HTTP 200, zero redirects, `identity` encoding). The Worker runs natively on Cloudflare-aligned bindings without an Edge v1 shim. Override those variables when deploying a custom build.
+- Export `TAKOFORM_ENDPOINT="https://api.takoserver.com"`, `TAKOFORM_TOKEN`, and an active `TAKOFORM_ALLOWANCE_ID` with an explicit spending cap, plus your sign-in/secret `TF_VAR_*` inputs, then run `tofu -chdir=deploy/takoform-edge-v2 apply`.
+- All secrets are delivered via write-only `private_inputs_wo` and never persisted in `edge_worker` state.
 
 #### Legacy `deploy/takoform` Compatibility Tuple (Pending Live Qualification)
 
@@ -115,7 +115,7 @@ Run the complete portable repository gate before committing:
 bun run check
 ```
 
-This runs Prettier (`fmt:check`), TypeScript and brand asset checks (`lint`), core release floor validation (`check:core-release`), OpenTofu formatting/validation/tests across root, `deploy/cloudflare/`, `deploy/takoform-edge-v1/`, and `deploy/takoform/` (`check:opentofu`), unit/integration tests, Worker build, and native Miniflare release smokes (artifact, federation, foreign wire ID, and SSRF). Requires Bun `>= 1.3`, Node `>= 22` (CI pins `24.21.0`), and OpenTofu `>= 1.11`.
+This runs Prettier (`fmt:check`), TypeScript and brand asset checks (`lint`), core release floor validation (`check:core-release`), OpenTofu formatting/validation/tests across root, `deploy/cloudflare/`, `deploy/takoform-edge-v2/`, and `deploy/takoform/` (`check:opentofu`), unit/integration tests, Worker build, and native Miniflare release smokes (artifact, federation, foreign wire ID, and SSRF). Requires Bun `>= 1.3`, Node `>= 22` (CI pins `24.21.0`), and OpenTofu `>= 1.11`.
 
 Additional checks:
 
@@ -135,5 +135,5 @@ Official publications go through the single deploy entrypoint (`bun run deploy -
 
 ## Security & License
 
-- **Security**: Authentication and secrets fail closed across Edge v1, Docker, and Cloudflare deployments; `ENCRYPTION_KEY`, `YURUCOMMU_SESSION_HASH_SALT`, and auth credentials are delivered via write-only `private_inputs_wo` on Edge v1. See [`SECURITY.md`](SECURITY.md) for vulnerability reporting.
+- **Security**: Authentication and secrets fail closed across Edge v2, Docker, and Cloudflare deployments; `ENCRYPTION_KEY`, `YURUCOMMU_SESSION_HASH_SALT`, and auth credentials are delivered via write-only `private_inputs_wo` on Edge v2. See [`SECURITY.md`](SECURITY.md) for vulnerability reporting.
 - **License**: AGPL-3.0-only. See [`LICENSE`](LICENSE).
