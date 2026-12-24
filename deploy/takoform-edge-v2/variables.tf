@@ -11,7 +11,7 @@ variable "project_name" {
 }
 
 variable "app_url" {
-  description = "Optional explicit canonical public origin (https://... without trailing slash). Leave empty to let Yurumeet pin its assigned WorkerEndpoint origin on the first request."
+  description = "Optional explicit canonical public origin (https://... without trailing slash). Leave empty to let Yurumeet pin its assigned Worker URL on the first request."
   type        = string
   default     = ""
   nullable    = false
@@ -23,18 +23,18 @@ variable "app_url" {
 }
 
 # ---------------------------------------------------------------------------
-# Immutable WorkerBundle/1.0.0 and SQLiteMigrationSet/1.0.0 artifact manifests
+# Immutable Worker/2.0.0 and SQLiteMigration/2.0.0 artifact manifests
 #
-# Production Takoserver fetches both the manifest JSON and every referenced
-# file anonymously with `redirect: "manual"` and `accept-encoding: identity`.
+# Edge 2.0.0 Hosts fetch both the manifest JSON and every referenced file
+# anonymously with `redirect: "manual"` and `accept-encoding: identity`.
 # Every URL MUST return direct HTTP 200 with zero redirects and no compressed
 # transfer encoding.
 # ---------------------------------------------------------------------------
 
 variable "worker_manifest_url" {
-  description = "Public HTTPS URL of the WorkerBundle/1.0.0 strict JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
+  description = "Public HTTPS URL of the Worker/2.0.0 code manifest JSON (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/232a5f68ab44d4f894440a979de217e2e028b861/deploy/takoform-edge-v1/artifacts/worker-manifest.json"
+  default     = "https://yurumeet.com/artifacts/edge-v2/v0.2.0/worker-manifest.json"
   nullable    = false
 
   validation {
@@ -49,9 +49,9 @@ variable "worker_manifest_url" {
 }
 
 variable "worker_manifest_sha256" {
-  description = "Lowercase 64-hex SHA-256 digest of the WorkerBundle/1.0.0 JSON manifest bytes."
+  description = "Lowercase 64-hex SHA-256 digest of the Worker/2.0.0 code manifest JSON bytes."
   type        = string
-  default     = "f88bb216380468871c4c211b5dbdb38f8495318ace9743700c5927709186a708"
+  default     = "eb79b21bd7385c28f0b6b0edecd9a505f55cf1efcd195f35f6ef1c9f8e774ef6"
   nullable    = false
 
   validation {
@@ -61,9 +61,9 @@ variable "worker_manifest_sha256" {
 }
 
 variable "schema_manifest_url" {
-  description = "Public HTTPS URL of the SQLiteMigrationSet/1.0.0 strict JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
+  description = "Public HTTPS URL of the SQLiteMigration/2.0.0 manifest JSON (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/232a5f68ab44d4f894440a979de217e2e028b861/deploy/takoform-edge-v1/artifacts/schema-manifest.json"
+  default     = "https://yurumeet.com/artifacts/edge-v2/v0.2.0/schema-manifest.json"
   nullable    = false
 
   validation {
@@ -78,9 +78,9 @@ variable "schema_manifest_url" {
 }
 
 variable "schema_manifest_sha256" {
-  description = "Lowercase 64-hex SHA-256 digest of the SQLiteMigrationSet/1.0.0 JSON manifest bytes."
+  description = "Lowercase 64-hex SHA-256 digest of the SQLiteMigration/2.0.0 manifest JSON bytes."
   type        = string
-  default     = "c464c1aad2595fcd576835dc763dbdaa8077297e134c690465aa36bbacfc2ae5"
+  default     = "bf3213dd3c8e72e1b544dc2411bcdbe4be42930ba5183a9a9ecb3332bb91a259"
   nullable    = false
 
   validation {
@@ -92,15 +92,15 @@ variable "schema_manifest_sha256" {
 # ---------------------------------------------------------------------------
 # Sign-in and write-only runtime secrets
 #
-# All secrets are sent exclusively via `edge_worker_version.private_inputs_wo`
-# so they are never persisted on the `edge_worker_version` state resource.
-# Supply `encryption_key` and `session_hash_salt` explicitly from an external
-# secret store for zero-secret OpenTofu state; leaving them empty generates
-# stable 32-byte random keys once for one-click installs.
+# All secrets are sent exclusively via `edge_worker.private_inputs_wo` so they
+# are never persisted on the `edge_worker` state resource. Supply
+# `encryption_key` and `session_hash_salt` explicitly from an external secret
+# store for zero-secret OpenTofu state; leaving them empty generates stable
+# 32-byte random keys once for one-click installs.
 # ---------------------------------------------------------------------------
 
 variable "auth_password_hash" {
-  description = "Optional CLI sign-in password or PBKDF2 salt:hash credential. Delivered write-only as AUTH_PASSWORD_HASH (never stored in edge_worker_version state); required unless OIDC is configured."
+  description = "Optional CLI sign-in password or PBKDF2 salt:hash credential. Delivered write-only as AUTH_PASSWORD_HASH (never stored in edge_worker state); required unless OIDC is configured."
   type        = string
   default     = ""
   sensitive   = true
@@ -139,7 +139,7 @@ variable "session_hash_salt" {
 }
 
 variable "private_inputs_version" {
-  description = "Opaque version string bound to edge_worker_version.private_inputs_wo_version. Bump whenever rotating any write-only secret so OpenTofu creates and deploys a replacement WorkerVersion."
+  description = "Opaque version string bound to edge_worker.private_inputs_wo_version. Bump whenever rotating any write-only secret so OpenTofu sends a full privateInputs replacement in place."
   type        = string
   default     = "1"
   nullable    = false

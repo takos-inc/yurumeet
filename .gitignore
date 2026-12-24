@@ -11,5 +11,5 @@ dist/
 .wrangler/
 .terraform/
 deploy/takoform/.generated/
-deploy/takoform-edge-v1/.generated/
+deploy/takoform-edge-v2/.generated/
 deploy/cloudflare/.generated/

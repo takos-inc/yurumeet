@@ -1,19 +1,28 @@
 #!/usr/bin/env node
 
 import { createHash, pbkdf2Sync } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { readFileSync, rmSync, statSync } from "node:fs";
+import {
+  bindingTestPersistence,
+  newBindingTestDirectory,
+} from "./binding-test-scratch.ts";
+import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
-import { unstable_readConfig, unstable_splitSqlQuery } from "wrangler";
+import { unstable_readConfig } from "wrangler";
 
 import {
   PRODUCT_CLIENT_KEY,
   PRODUCT_WIRE_IDENTITY,
 } from "../src/product-identity.ts";
 import { qualifyProductJourneys } from "./release-product-journeys.mjs";
-import { qualifyStorageRestore } from "./release-storage-restore.mjs";
+import {
+  assertClosedD1SeedUnchanged,
+  cloneClosedD1Seed,
+  createClosedD1Seed,
+  qualifyStorageRestore,
+} from "./release-storage-restore.mjs";
 import { createManagedNativeRuntime } from "./native-runtime-stdio.mjs";
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
@@ -35,35 +44,30 @@ const REQUIRED_SESSION_SALT_ERROR =
   "YURUCOMMU_SESSION_HASH_SALT must be configured with a non-development value";
 const PUBLIC_FALLBACK_SESSION_SALT = "yurucommu:dev-only-session-hash-salt";
 
-async function qualifyBackgroundEvents(worker) {
-  const schemaBytes = readFileSync(
-    resolve(repo, "deploy/takoform/migrations/schema-bundle.json"),
-  );
-  const schema = JSON.parse(schemaBytes);
-  if (
-    schema.apiVersion !== "takosumi.resource-migrations/v1" ||
-    schema.engine !== "sqlite" ||
-    !Array.isArray(schema.entries) ||
-    schema.entries.length === 0
-  ) {
-    throw new Error("release smoke requires the product migration bundle");
-  }
-
+async function qualifyBackgroundEvents(worker, d1Seed) {
   const db = await worker.getD1Database("DB");
-  for (const entry of schema.entries) {
-    if (
-      typeof entry.sql !== "string" ||
-      entry.sha256 !== `sha256:${sha256(Buffer.from(entry.sql, "utf8"))}`
-    ) {
-      throw new Error(`migration digest mismatch: ${entry.name}`);
-    }
-    const statements = unstable_splitSqlQuery(entry.sql);
-    if (statements.length === 0) {
-      throw new Error(`schema migration ${entry.name} contains no SQL`);
-    }
-    // Apply each product migration atomically. D1 exec() does not support the
-    // bundle's comments and multi-statement SQL consistently.
-    await db.batch(statements.map((sql) => db.prepare(sql)));
+  const initialCounts = await db
+    .prepare(
+      `SELECT
+        (SELECT COUNT(*) FROM actors) AS actors,
+        (SELECT COUNT(*) FROM activities) AS activities,
+        (SELECT COUNT(*) FROM delivery_fanouts) AS delivery_fanouts,
+        (SELECT COUNT(*) FROM objects) AS objects,
+        (SELECT COUNT(*) FROM media_uploads) AS media_uploads,
+        (SELECT COUNT(*) FROM sessions) AS sessions`,
+    )
+    .first();
+  if (
+    initialCounts?.actors !== 0 ||
+    initialCounts.activities !== 0 ||
+    initialCounts.delivery_fanouts !== 0 ||
+    initialCounts.objects !== 0 ||
+    initialCounts.media_uploads !== 0 ||
+    initialCounts.sessions !== 0
+  ) {
+    throw new Error(
+      `release smoke cloned D1 seed did not start empty: ${JSON.stringify(initialCounts)}`,
+    );
   }
 
   const actorApId = `${APP_ORIGIN}/ap/users/release-smoke`;
@@ -241,8 +245,8 @@ async function qualifyBackgroundEvents(worker) {
   }
 
   return {
-    schemaSha256: `sha256:${sha256(schemaBytes)}`,
-    migrationCount: schema.entries.length,
+    schemaSha256: d1Seed.schemaSha256,
+    migrationCount: d1Seed.migrationCount,
   };
 }
 
@@ -349,46 +353,47 @@ async function smokeNativeWorker(
   artifactPath,
   artifactDigest,
   passwordFixture,
+  sourceConfig,
+  d1Seed,
 ) {
-  const sourceConfig = unstable_readConfig(
-    { config: resolve(repo, "wrangler.jsonc") },
-    { hideWarnings: true },
-  );
-  if (!sourceConfig.compatibility_date) {
-    throw new Error("wrangler.jsonc must declare compatibility_date");
-  }
-  const { worker, dispose } = createManagedNativeRuntime(
-    (handleRuntimeStdio) =>
-      new Miniflare({
-        rootPath: dirname(artifactPath),
-        modules: [{ type: "ESModule", path: artifactPath }],
-        modulesRoot: dirname(artifactPath),
-        compatibilityDate: sourceConfig.compatibility_date,
-        compatibilityFlags: sourceConfig.compatibility_flags,
-        cf: false,
-        bindings: {
-          APP_URL: APP_ORIGIN,
-          AUTH_PASSWORD_HASH: passwordFixture.hash,
-          DELIVERY_QUEUE_NAME: DELIVERY_QUEUE,
-          DELIVERY_DLQ_NAME: DELIVERY_DLQ,
-          ENCRYPTION_KEY: "00".repeat(32),
-          YURUCOMMU_SESSION_HASH_SALT: SESSION_HASH_SALT,
-        },
-        d1Databases: ["DB"],
-        kvNamespaces: ["KV"],
-        r2Buckets: ["MEDIA"],
-        queueProducers: ["DELIVERY_QUEUE", "DELIVERY_DLQ"],
-        // Keep Workerd diagnostics and deliberate dead-letter logs off the pure
-        // JSON result stream.
-        handleRuntimeStdio,
-      }),
-  );
+  const stageRoot = newBindingTestDirectory("yurumeet-smoke-worker-");
+  let managed;
   let primaryFailed = false;
   try {
+    const clonedD1 = cloneClosedD1Seed(d1Seed, join(stageRoot, "d1"));
+    managed = createManagedNativeRuntime(
+      (handleRuntimeStdio) =>
+        new Miniflare({
+          rootPath: dirname(artifactPath),
+          modules: [{ type: "ESModule", path: artifactPath }],
+          modulesRoot: dirname(artifactPath),
+          compatibilityDate: sourceConfig.compatibility_date,
+          compatibilityFlags: sourceConfig.compatibility_flags,
+          cf: false,
+          bindings: {
+            APP_URL: APP_ORIGIN,
+            AUTH_PASSWORD_HASH: passwordFixture.hash,
+            DELIVERY_QUEUE_NAME: DELIVERY_QUEUE,
+            DELIVERY_DLQ_NAME: DELIVERY_DLQ,
+            ENCRYPTION_KEY: "00".repeat(32),
+            YURUCOMMU_SESSION_HASH_SALT: SESSION_HASH_SALT,
+          },
+          d1Databases: { DB: { id: clonedD1.databaseId } },
+          d1Persist: clonedD1.path,
+          ...bindingTestPersistence(stageRoot),
+          kvNamespaces: ["KV"],
+          r2Buckets: ["MEDIA"],
+          queueProducers: ["DELIVERY_QUEUE", "DELIVERY_DLQ"],
+          // Keep Workerd diagnostics and deliberate dead-letter logs off the pure
+          // JSON result stream.
+          handleRuntimeStdio,
+        }),
+    );
+    const { worker } = managed;
     await worker.ready;
-    // HTTP middleware can enqueue durable outbox work. Prepare and exercise
-    // the product schema before any request reaches those background tasks.
-    const background = await qualifyBackgroundEvents(worker);
+    // HTTP middleware can enqueue durable outbox work. Exercise background
+    // handlers on the isolated cloned schema before any HTTP request runs.
+    const background = await qualifyBackgroundEvents(worker, d1Seed);
 
     const readyResponse = await worker.dispatchFetch(`${APP_ORIGIN}/readyz`, {
       headers: { accept: "application/json" },
@@ -481,45 +486,26 @@ async function smokeNativeWorker(
     primaryFailed = true;
     throw error;
   } finally {
+    let cleanupError;
+    if (managed) {
+      try {
+        await managed.dispose();
+      } catch (error) {
+        cleanupError ??= error;
+      }
+    }
     try {
-      await dispose();
+      rmSync(stageRoot, { recursive: true, force: true });
     } catch (error) {
-      if (!primaryFailed) throw error;
-      process.stderr.write(`release-worker cleanup also failed: ${error}\n`);
+      cleanupError ??= error;
+    }
+    if (cleanupError !== undefined) {
+      if (!primaryFailed) throw cleanupError;
+      process.stderr.write(
+        `release-worker cleanup also failed: ${cleanupError}\n`,
+      );
     }
   }
-}
-
-async function applyIdentityOnlySchema(db) {
-  const schemaBytes = readFileSync(
-    resolve(repo, "deploy/takoform/migrations/schema-bundle.json"),
-  );
-  const schema = JSON.parse(schemaBytes);
-  if (
-    schema.apiVersion !== "takosumi.resource-migrations/v1" ||
-    schema.engine !== "sqlite" ||
-    !Array.isArray(schema.entries) ||
-    schema.entries.length === 0
-  ) {
-    throw new Error("session-salt smoke requires the product migration bundle");
-  }
-  for (const entry of schema.entries) {
-    if (
-      typeof entry.sql !== "string" ||
-      entry.sha256 !== `sha256:${sha256(Buffer.from(entry.sql, "utf8"))}`
-    ) {
-      throw new Error("session-salt smoke migration digest mismatch");
-    }
-    const statements = unstable_splitSqlQuery(entry.sql);
-    if (statements.length === 0) {
-      throw new Error("session-salt smoke migration contains no SQL");
-    }
-    await db.batch(statements.map((sql) => db.prepare(sql)));
-  }
-  return {
-    schemaSha256: `sha256:${sha256(schemaBytes)}`,
-    migrationCount: schema.entries.length,
-  };
 }
 
 async function identityCounts(db) {
@@ -532,7 +518,15 @@ async function identityCounts(db) {
   return { actors: actors?.count ?? null, sessions: sessions?.count ?? null };
 }
 
-function createSaltQualificationWorker(artifactPath, config, salt, outbound) {
+function createSaltQualificationWorker(
+  artifactPath,
+  config,
+  salt,
+  outbound,
+  d1Persist,
+  d1DatabaseId,
+  handleRuntimeStdio,
+) {
   const bindings = {
     APP_URL: APP_ORIGIN,
     AUTH_PASSWORD_HASH: PASSWORD_FIXTURES[0].hash,
@@ -550,14 +544,69 @@ function createSaltQualificationWorker(artifactPath, config, salt, outbound) {
     cf: false,
     routes: [APP_ORIGIN + "/*"],
     bindings,
-    d1Databases: ["DB"],
+    d1Databases: { DB: { id: d1DatabaseId } },
+    d1Persist,
+    ...bindingTestPersistence(dirname(d1Persist)),
     kvNamespaces: ["KV"],
     r2Buckets: ["MEDIA"],
     outboundService: async () => {
       outbound.blockedFetches++;
       return new Response(null, { status: 502 });
     },
+    handleRuntimeStdio,
   });
+}
+
+async function withSaltQualificationWorker(
+  artifactPath,
+  sourceConfig,
+  salt,
+  outbound,
+  d1Seed,
+  run,
+) {
+  const caseRoot = newBindingTestDirectory("yurumeet-smoke-salt-");
+  let managed;
+  let primaryFailed = false;
+  try {
+    const clonedD1 = cloneClosedD1Seed(d1Seed, join(caseRoot, "d1"));
+    managed = createManagedNativeRuntime((handleRuntimeStdio) =>
+      createSaltQualificationWorker(
+        artifactPath,
+        sourceConfig,
+        salt,
+        outbound,
+        clonedD1.path,
+        clonedD1.databaseId,
+        handleRuntimeStdio,
+      ),
+    );
+    await managed.worker.ready;
+    return await run(managed.worker);
+  } catch (error) {
+    primaryFailed = true;
+    throw error;
+  } finally {
+    let cleanupError;
+    if (managed) {
+      try {
+        await managed.dispose();
+      } catch (error) {
+        cleanupError ??= error;
+      }
+    }
+    try {
+      rmSync(caseRoot, { recursive: true, force: true });
+    } catch (error) {
+      cleanupError ??= error;
+    }
+    if (cleanupError !== undefined) {
+      if (!primaryFailed) throw cleanupError;
+      process.stderr.write(
+        `session-salt cleanup also failed: ${cleanupError}\n`,
+      );
+    }
+  }
 }
 
 async function invokePasswordLogin(nativeWorker) {
@@ -571,81 +620,73 @@ async function invokePasswordLogin(nativeWorker) {
   });
 }
 
-async function qualifyRequiredSessionSalt(artifactPath) {
-  const sourceConfig = unstable_readConfig(
-    { config: resolve(repo, "wrangler.jsonc") },
-    { hideWarnings: true },
-  );
-  if (!sourceConfig.compatibility_date) {
-    throw new Error("wrangler.jsonc must declare compatibility_date");
-  }
+async function qualifyRequiredSessionSalt(artifactPath, sourceConfig, d1Seed) {
   const outbound = { blockedFetches: 0 };
   const checks = [];
 
-  // This control starts with DDL only and lets the real password route create
-  // its owner and salted session through the native Workerd Fetcher.
-  let worker = createSaltQualificationWorker(
+  // This control starts with DDL only (cloned from the closed D1 seed) and
+  // lets the real password route create its owner and salted session through
+  // the native Workerd Fetcher.
+  await withSaltQualificationWorker(
     artifactPath,
     sourceConfig,
     SESSION_HASH_SALT,
     outbound,
+    d1Seed,
+    async (worker) => {
+      const db = await worker.getD1Database("DB");
+      const before = await identityCounts(db);
+      if (before.actors !== 0 || before.sessions !== 0) {
+        throw new Error(
+          "session-salt valid control did not start from empty identity tables",
+        );
+      }
+      const native = await worker.getWorker();
+      const response = await invokePasswordLogin(native);
+      const responseText = await boundedText(response);
+      let body;
+      try {
+        body = JSON.parse(responseText);
+      } catch {
+        throw new Error("session-salt valid control returned non-JSON");
+      }
+      const cookies = response.headers
+        .getSetCookie()
+        .filter((header) => header.trim().toLowerCase().startsWith("session="));
+      const cookieValue = cookies[0]
+        ?.split(";", 1)[0]
+        ?.slice("session=".length);
+      const actor = await db
+        .prepare("SELECT ap_id, role FROM actors ORDER BY ap_id")
+        .first();
+      const session = await db
+        .prepare("SELECT id, member_id, access_token, expires_at FROM sessions")
+        .first();
+      const after = await identityCounts(db);
+      const rawSession = cookieValue ? decodeURIComponent(cookieValue) : "";
+      const expectedSessionId = `sha256:${sha256(Buffer.from(`${SESSION_HASH_SALT}:${rawSession}`, "utf8"))}`;
+      if (
+        response.status !== 200 ||
+        body?.success !== true ||
+        cookies.length !== 1 ||
+        rawSession.length === 0 ||
+        actor?.ap_id !== `${APP_ORIGIN}/ap/users/tako` ||
+        actor?.role !== "owner" ||
+        after.actors !== 1 ||
+        after.sessions !== 1 ||
+        session?.id !== expectedSessionId ||
+        session?.member_id !== actor.ap_id ||
+        session?.access_token !== expectedSessionId ||
+        !Number.isFinite(Date.parse(session?.expires_at ?? "")) ||
+        Date.parse(session?.expires_at ?? "") <= Date.now()
+      ) {
+        throw new Error(
+          "session-salt valid control did not persist its owner session",
+        );
+      }
+      checks.push("required-session-salt-valid-control");
+    },
   );
-  let schema;
-  try {
-    await worker.ready;
-    const db = await worker.getD1Database("DB");
-    schema = await applyIdentityOnlySchema(db);
-    const before = await identityCounts(db);
-    if (before.actors !== 0 || before.sessions !== 0) {
-      throw new Error(
-        "session-salt valid control did not start from empty identity tables",
-      );
-    }
-    const native = await worker.getWorker();
-    const response = await invokePasswordLogin(native);
-    const responseText = await boundedText(response);
-    let body;
-    try {
-      body = JSON.parse(responseText);
-    } catch {
-      throw new Error("session-salt valid control returned non-JSON");
-    }
-    const cookies = response.headers
-      .getSetCookie()
-      .filter((header) => header.trim().toLowerCase().startsWith("session="));
-    const cookieValue = cookies[0]?.split(";", 1)[0]?.slice("session=".length);
-    const actor = await db
-      .prepare("SELECT ap_id, role FROM actors ORDER BY ap_id")
-      .first();
-    const session = await db
-      .prepare("SELECT id, member_id, access_token, expires_at FROM sessions")
-      .first();
-    const after = await identityCounts(db);
-    const rawSession = cookieValue ? decodeURIComponent(cookieValue) : "";
-    const expectedSessionId = `sha256:${sha256(Buffer.from(`${SESSION_HASH_SALT}:${rawSession}`, "utf8"))}`;
-    if (
-      response.status !== 200 ||
-      body?.success !== true ||
-      cookies.length !== 1 ||
-      rawSession.length === 0 ||
-      actor?.ap_id !== `${APP_ORIGIN}/ap/users/tako` ||
-      actor?.role !== "owner" ||
-      after.actors !== 1 ||
-      after.sessions !== 1 ||
-      session?.id !== expectedSessionId ||
-      session?.member_id !== actor.ap_id ||
-      session?.access_token !== expectedSessionId ||
-      !Number.isFinite(Date.parse(session?.expires_at ?? "")) ||
-      Date.parse(session?.expires_at ?? "") <= Date.now()
-    ) {
-      throw new Error(
-        "session-salt valid control did not persist its owner session",
-      );
-    }
-    checks.push("required-session-salt-valid-control");
-  } finally {
-    await worker.dispose();
-  }
 
   const invalidCases = [
     { name: "missing", value: undefined },
@@ -653,45 +694,42 @@ async function qualifyRequiredSessionSalt(artifactPath) {
     { name: "public-fallback", value: PUBLIC_FALLBACK_SESSION_SALT },
   ];
   for (const item of invalidCases) {
-    worker = createSaltQualificationWorker(
+    await withSaltQualificationWorker(
       artifactPath,
       sourceConfig,
       item.value,
       outbound,
+      d1Seed,
+      async (worker) => {
+        const db = await worker.getD1Database("DB");
+        const before = await identityCounts(db);
+        if (before.actors !== 0 || before.sessions !== 0) {
+          throw new Error(`session-salt ${item.name} case did not start empty`);
+        }
+        const native = await worker.getWorker();
+        let observedExactGuard = false;
+        try {
+          const response = await invokePasswordLogin(native);
+          await response.body?.cancel();
+        } catch (error) {
+          observedExactGuard =
+            error instanceof Error &&
+            error.message === REQUIRED_SESSION_SALT_ERROR;
+        }
+        const after = await identityCounts(db);
+        if (!observedExactGuard) {
+          throw new Error(
+            `session-salt ${item.name} case missed the native required-salt guard`,
+          );
+        }
+        if (after.actors !== 0 || after.sessions !== 0) {
+          throw new Error(
+            `session-salt ${item.name} guard wrote owner or session rows`,
+          );
+        }
+        checks.push(`required-session-salt-${item.name}-refusal`);
+      },
     );
-    try {
-      await worker.ready;
-      const db = await worker.getD1Database("DB");
-      await applyIdentityOnlySchema(db);
-      const before = await identityCounts(db);
-      if (before.actors !== 0 || before.sessions !== 0) {
-        throw new Error(`session-salt ${item.name} case did not start empty`);
-      }
-      const native = await worker.getWorker();
-      let observedExactGuard = false;
-      try {
-        const response = await invokePasswordLogin(native);
-        await response.body?.cancel();
-      } catch (error) {
-        observedExactGuard =
-          error instanceof Error &&
-          error.message === REQUIRED_SESSION_SALT_ERROR;
-      }
-      const after = await identityCounts(db);
-      if (!observedExactGuard) {
-        throw new Error(
-          `session-salt ${item.name} case missed the native required-salt guard`,
-        );
-      }
-      if (after.actors !== 0 || after.sessions !== 0) {
-        throw new Error(
-          `session-salt ${item.name} guard wrote owner or session rows`,
-        );
-      }
-      checks.push(`required-session-salt-${item.name}-refusal`);
-    } finally {
-      await worker.dispose();
-    }
   }
   if (outbound.blockedFetches !== 0) {
     throw new Error(
@@ -700,8 +738,8 @@ async function qualifyRequiredSessionSalt(artifactPath) {
   }
   return {
     status: "PASSED",
-    schemaSha256: schema.schemaSha256,
-    migrationCount: schema.migrationCount,
+    schemaSha256: d1Seed.schemaSha256,
+    migrationCount: d1Seed.migrationCount,
     validControl: "password-login-persisted-one-owner-and-salted-session",
     invalidCases: invalidCases.map(({ name }) => name),
     guardClass: "required-nondevelopment-session-salt",
@@ -735,62 +773,89 @@ async function main() {
       `artifact digest sha256:${artifactDigest} does not equal ${expectedDigestArgument}`,
     );
   }
-  const results = [];
-  for (const fixture of PASSWORD_FIXTURES) {
-    // Separate disposable bindings; both auth paths must pass on these bytes.
-    results.push(
-      await qualifyStage(`password-${fixture.method}`, () =>
-        smokeNativeWorker(artifactPath, artifactDigest, fixture),
-      ),
-    );
+  const sourceConfig = unstable_readConfig(
+    { config: resolve(repo, "wrangler.jsonc") },
+    { hideWarnings: true },
+  );
+  if (!sourceConfig.compatibility_date) {
+    throw new Error("wrangler.jsonc must declare compatibility_date");
   }
-  const sessionSaltGuard = await qualifyStage("required-session-salt", () =>
-    qualifyRequiredSessionSalt(artifactPath),
+  const d1Seed = await qualifyStage("d1-schema-seed", () =>
+    createClosedD1Seed({ repoRoot: repo, wranglerConfig: sourceConfig }),
   );
-  const storageRestore = await qualifyStage("closed-storage-restore", () =>
-    qualifyStorageRestore({
-      artifactPath,
-      artifactSha256: `sha256:${artifactDigest}`,
-      repoRoot: repo,
-      wranglerConfig: unstable_readConfig(
-        { config: resolve(repo, "wrangler.jsonc") },
-        { hideWarnings: true },
-      ),
-    }),
-  );
-  const storageRestoreOidc = await qualifyStage(
-    "closed-storage-restore-oidc",
-    () =>
+  let primaryFailed = false;
+  try {
+    const results = [];
+    for (const fixture of PASSWORD_FIXTURES) {
+      // Separate disposable bindings; both auth paths must pass on these bytes.
+      results.push(
+        await qualifyStage(`password-${fixture.method}`, () =>
+          smokeNativeWorker(
+            artifactPath,
+            artifactDigest,
+            fixture,
+            sourceConfig,
+            d1Seed,
+          ),
+        ),
+      );
+    }
+    const sessionSaltGuard = await qualifyStage("required-session-salt", () =>
+      qualifyRequiredSessionSalt(artifactPath, sourceConfig, d1Seed),
+    );
+    const storageRestore = await qualifyStage("closed-storage-restore", () =>
       qualifyStorageRestore({
         artifactPath,
         artifactSha256: `sha256:${artifactDigest}`,
         repoRoot: repo,
-        authentication: "oidc",
-        wranglerConfig: unstable_readConfig(
-          { config: resolve(repo, "wrangler.jsonc") },
-          { hideWarnings: true },
-        ),
+        wranglerConfig: sourceConfig,
+        d1Seed,
       }),
-  );
-  process.stdout.write(
-    `${JSON.stringify({
-      ...results[0],
-      sessionSaltGuard,
-      storageRestore,
-      storageRestoreOidc,
-      checks: [
-        ...results[0].checks,
-        ...sessionSaltGuard.checks,
-        "native-persistent-storage-restore",
-        "native-persistent-oidc-storage-restore",
-      ],
-      authentication: {
-        passwordMethods: PASSWORD_FIXTURES.map((fixture) => fixture.method),
-        actor: "preexisting-fixture-owner",
-        revocation: "salted SQL disappearance and replay refusal",
-      },
-    })}\n`,
-  );
+    );
+    const storageRestoreOidc = await qualifyStage(
+      "closed-storage-restore-oidc",
+      () =>
+        qualifyStorageRestore({
+          artifactPath,
+          artifactSha256: `sha256:${artifactDigest}`,
+          repoRoot: repo,
+          authentication: "oidc",
+          wranglerConfig: sourceConfig,
+          d1Seed,
+        }),
+    );
+    assertClosedD1SeedUnchanged(d1Seed);
+    d1Seed.dispose();
+    process.stdout.write(
+      `${JSON.stringify({
+        ...results[0],
+        sessionSaltGuard,
+        storageRestore,
+        storageRestoreOidc,
+        checks: [
+          ...results[0].checks,
+          ...sessionSaltGuard.checks,
+          "native-persistent-storage-restore",
+          "native-persistent-oidc-storage-restore",
+        ],
+        authentication: {
+          passwordMethods: PASSWORD_FIXTURES.map((fixture) => fixture.method),
+          actor: "preexisting-fixture-owner",
+          revocation: "salted SQL disappearance and replay refusal",
+        },
+      })}\n`,
+    );
+  } catch (error) {
+    primaryFailed = true;
+    throw error;
+  } finally {
+    try {
+      d1Seed.dispose();
+    } catch (error) {
+      if (!primaryFailed) throw error;
+      process.stderr.write(`d1-seed cleanup also failed: ${error}\n`);
+    }
+  }
 }
 
 async function qualifyStage(label, qualify) {

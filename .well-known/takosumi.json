@@ -389,7 +389,7 @@
           }
         ]
       },
-      "deploy/takoform-edge-v1": {
+      "deploy/takoform-edge-v2": {
         "inputs": [
           {
             "name": "project_name",

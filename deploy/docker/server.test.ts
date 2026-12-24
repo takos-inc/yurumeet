@@ -8,6 +8,7 @@ import {
   type Env,
 } from "@takosjp/yurucommu-core/server";
 import { PRODUCT_WIRE_IDENTITY } from "../../src/product-identity.ts";
+import { bindingTestScratchRoot } from "../../scripts/binding-test-scratch.ts";
 import {
   attachLocalDeliveryQueues,
   createMemoryKvStore,
@@ -26,8 +27,8 @@ const VALID_SALT = "d".repeat(64);
 const tempDirs: string[] = [];
 const suiteTempDirs: string[] = [];
 
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), prefix));
+async function makeTempDir(prefix: string, root = tmpdir()): Promise<string> {
+  const dir = await mkdtemp(path.join(root, prefix));
   tempDirs.push(dir);
   return dir;
 }
@@ -36,7 +37,8 @@ let sharedDbPromise: Promise<Env["DB_INSTANCE"]> | null = null;
 function getSharedMigratedDb(): Promise<Env["DB_INSTANCE"]> {
   if (!sharedDbPromise) {
     sharedDbPromise = (async () => {
-      const dir = await mkdtemp(path.join(tmpdir(), "yurumeet-shared-db-"));
+      const root = bindingTestScratchRoot() ?? tmpdir();
+      const dir = await mkdtemp(path.join(root, "yurumeet-shared-db-"));
       suiteTempDirs.push(dir);
       const dbPath = path.join(dir, "shared.db");
       const migrationsDir = path.resolve(
@@ -253,7 +255,7 @@ describe("createSafeLocalStorage", () => {
 
 describe("Yurumeet Docker app policy, identity, and migrations", () => {
   test("serves canonical Yurumeet wire identity, document policy headers, and /readyz", async () => {
-    const root = await makeTempDir("yurumeet-app-");
+    const root = await makeTempDir("yurumeet-app-", bindingTestScratchRoot());
     const distDir = path.join(root, "dist");
     const storageDir = path.join(root, "storage");
     const dbPath = path.join(root, "test.db");
@@ -337,7 +339,7 @@ describe("Yurumeet Docker app policy, identity, and migrations", () => {
   });
 
   test("attachLocalDeliveryQueues persists default Yurumeet queue names on env and dispatches without Unknown queue", async () => {
-    const root = await makeTempDir("yurumeet-queue-");
+    const root = await makeTempDir("yurumeet-queue-", bindingTestScratchRoot());
     const distDir = path.join(root, "dist");
     const storageDir = path.join(root, "storage");
     await mkdir(distDir, { recursive: true });

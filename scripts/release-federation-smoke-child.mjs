@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile, mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { readFile, rm, stat } from "node:fs/promises";
+import { nativeSmokeStorage } from "./binding-test-scratch.ts";
+import { basename, dirname, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
@@ -823,7 +823,8 @@ try {
   ).version;
   const artifactHash = sha256(await readFile(artifactPath));
   const schemaHash = sha256(await readFile(schemaPath));
-  tempRoot = await mkdtemp(join(tmpdir(), "yurumeet-federation-smoke-"));
+  const storage = await nativeSmokeStorage("yurumeet-federation-smoke-");
+  tempRoot = storage.rootPath;
   phases.push("preflight-artifact-hashes-and-independent-state-roots");
   phase = "native-start-and-migrate";
   const workerA = instanceSettings(0, artifactPath, config, label);
@@ -845,7 +846,7 @@ try {
   runtime = createManagedNativeRuntime(
     (handleRuntimeStdio) =>
       new Miniflare({
-        rootPath: tempRoot,
+        ...storage,
         host: "127.0.0.1",
         port: 0,
         cf: false,
