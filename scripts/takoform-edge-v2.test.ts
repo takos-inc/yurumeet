@@ -22,9 +22,11 @@ const schemaPath = new URL(
 test("rejects non-public or redirect-unsafe artifact URLs per Edge 2.0.0 rules", () => {
   expect(
     assertPublicHttpsArtifactUrl(
-      "https://yurumeet.com/artifacts/edge-v2/v0.2.0/worker-manifest.json",
+      "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/worker-manifest.json",
     ).href,
-  ).toBe("https://yurumeet.com/artifacts/edge-v2/v0.2.0/worker-manifest.json");
+  ).toBe(
+    "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/worker-manifest.json",
+  );
 
   for (const invalid of [
     "http://yurumeet.com/worker-manifest.json",
