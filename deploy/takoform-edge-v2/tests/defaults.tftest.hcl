@@ -30,12 +30,12 @@ run "one_tap_oidc_install_uses_pinned_manifest_defaults" {
   }
 
   assert {
-    condition     = startswith(edge_worker.worker.spec.code.manifest.url, "https://yurumeet.com/artifacts/edge-v2/")
+    condition     = startswith(edge_worker.worker.spec.code.manifest.url, "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/")
     error_message = "Default worker_manifest_url must point to the pinned Edge 2.0.0 manifest URL."
   }
 
   assert {
-    condition     = startswith(edge_sqlite_migration.schema.spec.manifest.url, "https://yurumeet.com/artifacts/edge-v2/")
+    condition     = startswith(edge_sqlite_migration.schema.spec.manifest.url, "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/")
     error_message = "Default schema_manifest_url must point to the pinned Edge 2.0.0 schema manifest URL."
   }
 }

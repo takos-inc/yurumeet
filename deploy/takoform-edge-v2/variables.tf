@@ -34,7 +34,7 @@ variable "app_url" {
 variable "worker_manifest_url" {
   description = "Public HTTPS URL of the Worker/2.0.0 code manifest JSON (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://yurumeet.com/artifacts/edge-v2/v0.2.0/worker-manifest.json"
+  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/worker-manifest.json"
   nullable    = false
 
   validation {
@@ -51,7 +51,7 @@ variable "worker_manifest_url" {
 variable "worker_manifest_sha256" {
   description = "Lowercase 64-hex SHA-256 digest of the Worker/2.0.0 code manifest JSON bytes."
   type        = string
-  default     = "eb79b21bd7385c28f0b6b0edecd9a505f55cf1efcd195f35f6ef1c9f8e774ef6"
+  default     = "3f678c29812c3da8727fd4046185c280c934006b649b6888fdd09e3abdccba40"
   nullable    = false
 
   validation {
@@ -63,7 +63,7 @@ variable "worker_manifest_sha256" {
 variable "schema_manifest_url" {
   description = "Public HTTPS URL of the SQLiteMigration/2.0.0 manifest JSON (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://yurumeet.com/artifacts/edge-v2/v0.2.0/schema-manifest.json"
+  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/schema-manifest.json"
   nullable    = false
 
   validation {
@@ -80,7 +80,7 @@ variable "schema_manifest_url" {
 variable "schema_manifest_sha256" {
   description = "Lowercase 64-hex SHA-256 digest of the SQLiteMigration/2.0.0 manifest JSON bytes."
   type        = string
-  default     = "bf3213dd3c8e72e1b544dc2411bcdbe4be42930ba5183a9a9ecb3332bb91a259"
+  default     = "ea76f79e8921c737bd8732bf1c2d4ea4c2f61f45f5642af674a697de9c867ba5"
   nullable    = false
 
   validation {

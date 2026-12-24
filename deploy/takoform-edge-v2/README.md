@@ -22,17 +22,16 @@ Edge `2.0.0` Hosts fetch `Worker/2.0.0` and `SQLiteMigration/2.0.0` manifests an
   - `worker-manifest.json`: `{ "entrypoint": "takos-worker.js", "files": [{ "path", "url", "sha256", "moduleType": "esm" }] }`
   - `schema-manifest.json`: `{ "files": [{ "path": "migrations/...", "url", "sha256" }, ...] }`
 
-Build the publishable artifact directory from the native Worker bundle and verify SHA-256 digests:
+Build the checked-in artifact directory from the native Worker bundle and verify SHA-256 digests:
 
 ```bash
 bun scripts/prepare-takoform-edge-v2-artifacts.ts \
-  /tmp/yurumeet-edge-v2-artifacts \
-  https://yurumeet.com/artifacts/edge-v2/v0.2.0/ \
-  --build \
-  --publication-inventory
+  deploy/takoform-edge-v2/artifacts \
+  https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/ \
+  --build
 ```
 
-Upload referenced files (`takos-worker.js` and `migrations/*.sql`) before the descriptor manifests (`worker-manifest.json`, `schema-manifest.json`) to an immutable public HTTPS origin returning HTTP `200` with zero redirects, or override `worker_manifest_url`, `worker_manifest_sha256`, `schema_manifest_url`, and `schema_manifest_sha256`.
+All referenced files (`takos-worker.js` and `migrations/*.sql`) and descriptor manifests (`worker-manifest.json`, `schema-manifest.json`) are committed under `deploy/takoform-edge-v2/artifacts/` so Hosts fetch them over HTTPS with HTTP `200`, zero redirects, and `identity` encoding; override `worker_manifest_url`, `worker_manifest_sha256`, `schema_manifest_url`, and `schema_manifest_sha256` when deploying a custom build.
 
 ## Sign-In and Write-Only Secrets
 
