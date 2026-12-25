@@ -8,6 +8,14 @@ export type ScanTarget =
 
 const HANDLE_PATTERN = /^@?([^@\s]+)@([^@\s/]+)$/;
 
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Accept every payload shape a friend's code can carry, so codes from
  * yurucommu (profile URL + `#username`), a raw AP id, or a typed-out
@@ -45,7 +53,8 @@ export function parseScannedContact(
 
   const profileMatch = url.pathname.match(/^\/profile\/([^/?]+)/);
   if (profileMatch) {
-    const apId = decodeURIComponent(profileMatch[1]);
+    const apId = safeDecodeURIComponent(profileMatch[1]);
+    if (apId === null) return null;
     if (url.host === myHost) return { kind: "local", apId };
     // Remote profile URL: derive `@user@host` from the embedded AP id, or
     // fall back to the `#username` fragment yurucommu appends for this case.
@@ -53,14 +62,15 @@ export function parseScannedContact(
     if (apMatch) {
       return { kind: "remote", handle: `@${apMatch[2]}@${apMatch[1]}` };
     }
-    const fragment = url.hash ? decodeURIComponent(url.hash.slice(1)) : "";
+    const fragment = url.hash ? safeDecodeURIComponent(url.hash.slice(1)) : "";
     if (fragment) return { kind: "remote", handle: `@${fragment}@${url.host}` };
     return null;
   }
 
   const userMatch = url.pathname.match(/^\/(?:ap\/)?users\/([^/?#]+)/);
   if (userMatch) {
-    const username = decodeURIComponent(userMatch[1]);
+    const username = safeDecodeURIComponent(userMatch[1]);
+    if (username === null) return null;
     if (url.host === myHost) {
       return { kind: "local", apId: `${myOrigin}/ap/users/${username}` };
     }
