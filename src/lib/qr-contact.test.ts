@@ -81,4 +81,10 @@ describe("parseScannedContact", () => {
     expect(parse("ftp://example.com/profile/x")).toBeNull();
     expect(parse("WIFI:S:mynet;T:WPA;P:pass;;")).toBeNull();
   });
+
+  test("malformed percent-encoding returns null instead of throwing", () => {
+    expect(parse(`${MY_ORIGIN}/profile/%E0%A4%A`)).toBeNull();
+    expect(parse("https://other.example/profile/opaque-id#%ZZ")).toBeNull();
+    expect(parse("https://commu.example/users/%ZZ")).toBeNull();
+  });
 });
