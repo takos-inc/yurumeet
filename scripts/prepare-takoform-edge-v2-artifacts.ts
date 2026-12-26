@@ -47,7 +47,7 @@ export const EDGE_V2_ARTIFACT_FORM_URLS = {
 } as const;
 
 export const EDGE_V2_DEFAULT_ARTIFACT_BASE_URL =
-  "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/";
+  "https://raw.githubusercontent.com/takos-inc/yurumeet/9eb3a2a502b564c11f6b7fd5575c43ff4aa4af25/deploy/takoform-edge-v2/artifacts/";
 
 const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 

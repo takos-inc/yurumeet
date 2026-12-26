@@ -18,6 +18,10 @@ const schemaPath = new URL(
   "../deploy/takoform/migrations/schema-bundle.json",
   import.meta.url,
 );
+const edgeArtifactDir = new URL(
+  "../deploy/takoform-edge-v2/artifacts/",
+  import.meta.url,
+);
 
 test("rejects non-public or redirect-unsafe artifact URLs per Edge 2.0.0 rules", () => {
   expect(
@@ -131,6 +135,48 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+});
+
+test("checked-in Edge v2 descriptors pin every payload byte to one immutable commit", async () => {
+  const workerBytes = await readFile(
+    new URL("worker-manifest.json", edgeArtifactDir),
+  );
+  const schemaBytes = await readFile(
+    new URL("schema-manifest.json", edgeArtifactDir),
+  );
+  const worker = JSON.parse(workerBytes.toString("utf8")) as {
+    files: { path: string; url: string; sha256: string }[];
+  };
+  const schema = JSON.parse(schemaBytes.toString("utf8")) as {
+    files: { path: string; url: string; sha256: string }[];
+  };
+  const allFiles = [...worker.files, ...schema.files];
+  const commitPins = new Set<string>();
+
+  for (const file of allFiles) {
+    expect(file.url.startsWith(EDGE_V2_DEFAULT_ARTIFACT_BASE_URL)).toBe(true);
+    const commit = new URL(file.url).pathname.match(
+      /^\/takos-inc\/yurumeet\/([a-f0-9]{40})\/deploy\/takoform-edge-v2\/artifacts\//u,
+    )?.[1];
+    expect(commit).toBeDefined();
+    commitPins.add(commit!);
+    const payload = await readFile(new URL(file.path, edgeArtifactDir));
+    expect(createHash("sha256").update(payload).digest("hex")).toBe(
+      file.sha256,
+    );
+  }
+
+  expect(commitPins.size).toBe(1);
+  const variablesTf = await readFile(
+    new URL("../deploy/takoform-edge-v2/variables.tf", import.meta.url),
+    "utf8",
+  );
+  expect(variablesTf).toContain(
+    createHash("sha256").update(workerBytes).digest("hex"),
+  );
+  expect(variablesTf).toContain(
+    createHash("sha256").update(schemaBytes).digest("hex"),
+  );
 });
 
 test("rejects worker bundles with BOM or proprietary cloudflare:* imports", async () => {
