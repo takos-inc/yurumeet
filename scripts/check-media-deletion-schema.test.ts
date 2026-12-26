@@ -496,11 +496,11 @@ async function checkedInCoreMetadataRows() {
   const db = new Database(":memory:");
   try {
     if (
-      bundle.entries.length !== 35 ||
+      bundle.entries.length !== 40 ||
       bundle.entries[0]?.name !== "0001_init.sql"
     ) {
       throw new Error(
-        "entrypoint fixture needs the checked-in 35-migration bundle",
+        "entrypoint fixture needs the checked-in 40-migration bundle",
       );
     }
     db.exec(bundle.entries[0].sql);

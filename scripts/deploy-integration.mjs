@@ -170,6 +170,11 @@ export function loadIntegrationTarget(
     ],
     "integration target",
   );
+  const dir = privatePath(t.stateDir, "directory");
+  insist(
+    dirname(dir) === dirname(file) || within(dirname(file), dir),
+    "stateDir must be under target's private directory",
+  );
   insist(
     /^[a-f0-9]{32}$/u.test(t.accountId) && /^[a-f0-9]{32}$/u.test(t.zoneId),
     "target accountId/zoneId must be exact Cloudflare ids",
@@ -193,11 +198,6 @@ export function loadIntegrationTarget(
   );
   const source = readFileSync(join(REPO, "main.tf"), "utf8");
   assertPinnedRootDefaults(source, TAG, expectedUrl, t.artifactSha256);
-  const dir = privatePath(t.stateDir, "directory");
-  insist(
-    dirname(dir) === dirname(file) || within(dirname(file), dir),
-    "stateDir must be under target's private directory",
-  );
   return { ...t, stateDir: dir, expectedUrl };
 }
 function sourceIsExact(t) {

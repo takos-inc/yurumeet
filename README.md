@@ -28,7 +28,7 @@ Repository: <https://github.com/takos-inc/yurumeet>
 
 Deploy onto any Takoform v1 (`takoform.com/v1`) Host implementing Edge Forms `2.0.0` (including Takoserver at `https://api.takoserver.com`) using [`deploy/takoform-edge-v2/`](deploy/takoform-edge-v2/README.md) (`takos-inc/edge` `~> 2.0`, matching [`.well-known/tcs.json`](.well-known/tcs.json)):
 
-- `deploy/takoform-edge-v2/variables.tf` pins the immutable `v0.2.0` `Worker/2.0.0` (`worker-manifest.json`) and `SQLiteMigration/2.0.0` (`schema-manifest.json`) manifests by URL and SHA-256 digest (direct HTTP 200, zero redirects, `identity` encoding). The Worker runs natively on Cloudflare-aligned bindings without an Edge v1 shim. Override those variables when deploying a custom build.
+- `deploy/takoform-edge-v2/variables.tf` pins the `Worker/2.0.0` and `SQLiteMigration/2.0.0` descriptors by immutable Git commit URL and SHA-256 digest; each descriptor pins every payload URL and byte digest to its own immutable payload commit (direct HTTP 200, zero redirects, `identity` encoding). The current `v0.2.3` source is an unpublished candidate, not a release-lock entry. The Worker runs natively on Cloudflare-aligned bindings without an Edge v1 shim. Override those variables when deploying a custom build.
 - Export `TAKOFORM_ENDPOINT="https://api.takoserver.com"`, `TAKOFORM_TOKEN`, and an active `TAKOFORM_ALLOWANCE_ID` with an explicit spending cap, plus your sign-in/secret `TF_VAR_*` inputs, then run `tofu -chdir=deploy/takoform-edge-v2 apply`.
 - All secrets are delivered via write-only `private_inputs_wo` and never persisted in `edge_worker` state.
 

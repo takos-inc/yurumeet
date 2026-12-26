@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   mkdtempSync,
@@ -22,8 +23,8 @@ const accountId = "a".repeat(32);
 const databaseId = "11111111-2222-4333-8444-555555555555";
 const token = "synthetic-test-token";
 const expectedDatabaseName = "yurumeet-ga-20261012-0938-db";
-const nativeFull35DatabaseName =
-  integrationSchemaTestSupport.nativeFull35DatabaseName;
+const nativeFull40DatabaseName =
+  integrationSchemaTestSupport.nativeFull40DatabaseName;
 const coreLedgerInitSql = `CREATE TABLE IF NOT EXISTS yurucommu_migrations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT UNIQUE NOT NULL,
@@ -211,7 +212,7 @@ function fixture(
       let rows = db.query(sql).all();
       if (
         options.schemaReadbackMismatch &&
-        sql === integrationSchemaTestSupport.nativeFull35SchemaSql
+        sql === integrationSchemaTestSupport.nativeFull40SchemaSql
       )
         rows = [
           ...rows,
@@ -417,11 +418,62 @@ function args(
   };
 }
 
-test("pins the installed Core runner, all 35 SQL digests, and matching schema bundle", async () => {
+test("pins the installed Core runner, all 40 SQL digests, and matching schema bundle", async () => {
   const inputs = await integrationSchemaTestSupport.verifyCoreInputs(repo);
-  expect(names).toHaveLength(35);
-  expect(names.at(-1)).toBe("0036_notification_push_actor_fk_repair.sql");
+  expect(integrationSchemaTestSupport.coreVersion).toBe("4.3.0");
+  expect(names).toHaveLength(40);
+  expect(names.at(-1)).toBe("0041_call_sessions_actor_scope.sql");
   expect(inputs.applyMigrations).toBeFunction();
+});
+
+test("keeps the Core 4.2.1 / v0.2.0 qualification as a separate historical baseline", () => {
+  const baseline = JSON.parse(
+    readFileSync(
+      resolve(
+        repo,
+        "scripts/deploy-integration-baseline-v0.2.0-core-4.2.1.json",
+      ),
+      "utf8",
+    ),
+  ) as {
+    qualification: string;
+    observedRelease: { tag: string; commit: string; workerSha256: string };
+    coreVersion: string;
+    migrationCount: number;
+    runnerSha256: string;
+    migrationMapSha256: string;
+    migrations: { name: string; sha256: string }[];
+    scope: string;
+  };
+  expect(baseline).toMatchObject({
+    qualification: "historical-cloudflare-integration",
+    observedRelease: {
+      tag: "v0.2.0",
+      commit: "95f0e30c6a340e3947c5865fc12eefb537b8cbd3",
+    },
+    coreVersion: "4.2.1",
+    migrationCount: 35,
+  });
+  expect(baseline.observedRelease.workerSha256).toMatch(
+    /^sha256:[a-f0-9]{64}$/u,
+  );
+  expect(baseline.migrations).toHaveLength(35);
+  expect(baseline.migrations.at(-1)?.name).toBe(
+    "0036_notification_push_actor_fk_repair.sql",
+  );
+  expect(baseline.runnerSha256).toBe(
+    "f5bb782ed83dccd0a4240ad6e813c651b39edf76d10587ed4ea0789572aa139d",
+  );
+  expect(
+    createHash("sha256")
+      .update(
+        baseline.migrations
+          .map((entry) => `${entry.sha256}  ${entry.name}\n`)
+          .join(""),
+      )
+      .digest("hex"),
+  ).toBe(baseline.migrationMapSha256);
+  expect(baseline.scope).toContain("not a current Core 4.3.0 D1 qualification");
 });
 
 test("runner script guard rejects injected SQL, altered pinned bytes, wrong names and timestamps", () => {
@@ -484,7 +536,7 @@ test("runner script guard rejects injected SQL, altered pinned bytes, wrong name
     ).toThrow();
 });
 
-test("native full-35 mode projects only the pinned 0034 CASE terminator and keeps trigger semantics", () => {
+test("native full-40 mode projects only the pinned 0034 CASE terminator and keeps trigger semantics", () => {
   const migration = "0034_staged_media_retention.sql";
   const raw = readFileSync(
     resolve(repo, "node_modules/@takosjp/yurucommu-core/migrations", migration),
@@ -499,7 +551,7 @@ test("native full-35 mode projects only the pinned 0034 CASE terminator and keep
     script,
     migration,
     raw,
-    "native-full35",
+    "native-full40",
   );
   expect(projected).toContain(
     "  SELECT (CASE WHEN NEW.allow_ambiguous=0 AND EXISTS (",
@@ -530,7 +582,7 @@ test("native full-35 mode projects only the pinned 0034 CASE terminator and keep
       unmodified,
       name,
       source,
-      "native-full35",
+      "native-full40",
     );
     if (name === migration) {
       expect(admitted).toContain("  SELECT (CASE WHEN NEW.allow_ambiguous=0");
@@ -561,9 +613,9 @@ test("native full-35 mode projects only the pinned 0034 CASE terminator and keep
   }
 });
 
-test("offline full-35 reference fixes ordered ledger, foreign keys, full schema and media seeds", async () => {
+test("offline full-40 reference fixes ordered ledger, foreign keys, full schema and media seeds", async () => {
   const inputs = await integrationSchemaTestSupport.verifyCoreInputs(repo);
-  const reference = integrationSchemaTestSupport.readNativeFull35Reference(
+  const reference = integrationSchemaTestSupport.readNativeFull40Reference(
     repo,
     inputs,
   );
@@ -647,7 +699,7 @@ test("empty-schema guard admits reserved-only D1 state and refuses foreign objec
   await muted(async () => {
     await applyFreshIntegrationSchema(args(accepted.fetchImpl));
   });
-  expect(accepted.migrationScripts).toBe(35);
+  expect(accepted.migrationScripts).toBe(40);
 
   const rejected = fixture({
     initialSql: `${reservedSql}; CREATE TABLE _cf_lookalike (id TEXT); CREATE VIEW app_view AS SELECT 1;`,
@@ -659,22 +711,22 @@ test("empty-schema guard admits reserved-only D1 state and refuses foreign objec
   expect(rejected.calls.some(isWriteCall)).toBe(false);
 });
 
-test("REST batch fixture applies all 35 immutable migrations and nested triggers with each exact ledger prefix", async () => {
+test("REST batch fixture applies all 40 immutable migrations and nested triggers with each exact ledger prefix", async () => {
   const f = fixture();
   await muted(async () => {
     const result = await applyFreshIntegrationSchema(args(f.fetchImpl));
     expect(result).toMatchObject({
       status: "APPLIED",
       databaseId,
-      coreVersion: "4.2.1",
-      migrationCount: 35,
+      coreVersion: "4.3.0",
+      migrationCount: 40,
       mapSha256: integrationSchemaTestSupport.migrationMapSha256,
     });
   });
   expect(f.ledger).toEqual([...names]);
-  expect(f.migrationScripts).toBe(35);
+  expect(f.migrationScripts).toBe(40);
   const writes = f.calls.filter(isWriteCall);
-  expect(writes).toHaveLength(37); // atomicity probe, ledger init, 35 scripts
+  expect(writes).toHaveLength(42); // atomicity probe, ledger init, 40 scripts
   const probe = writeStatements(writes[0]);
   expect(Array.isArray(writes[0].body.batch)).toBe(true);
   expect(probe).toHaveLength(7);
@@ -728,7 +780,7 @@ test("REST batch fixture applies all 35 immutable migrations and nested triggers
       originalScript,
       migration,
       raw,
-      "native-full35",
+      "native-full40",
     );
     expect(statements).toEqual(
       integrationSchemaTestSupport.splitSqlStatements(executionScript),
@@ -750,7 +802,7 @@ test("REST batch fixture applies all 35 immutable migrations and nested triggers
     (call) =>
       call.body?.sql === "SELECT name FROM yurucommu_migrations ORDER BY id",
   );
-  expect(prefixReads).toHaveLength(36);
+  expect(prefixReads).toHaveLength(41);
   const triggers = f.db
     .query("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")
     .all() as Array<{ name: string; sql: string }>;
@@ -759,23 +811,23 @@ test("REST batch fixture applies all 35 immutable migrations and nested triggers
   expect(f.db.query("PRAGMA foreign_key_check").all()).toEqual([]);
 });
 
-test("native full-35 mode binds its one exact fixture and privately retains successful REST evidence", async () => {
-  const f = fixture({ databaseName: nativeFull35DatabaseName });
+test("native full-40 mode binds its one exact fixture and privately retains successful REST evidence", async () => {
+  const f = fixture({ databaseName: nativeFull40DatabaseName });
   const privateDir = diagnosticsDir();
   let result:
     Awaited<ReturnType<typeof applyFreshIntegrationSchema>> | undefined;
   await muted(async () => {
     result = await applyFreshIntegrationSchema({
       ...args(f.fetchImpl, privateDir),
-      mode: "native-full35",
+      mode: "native-full40",
     });
   });
   expect(result).toMatchObject({
     status: "APPLIED",
-    mode: "native-full35",
+    mode: "native-full40",
     projectedMigration: "0034_staged_media_retention.sql",
   });
-  expect((result?.evidence ?? []).length).toBeGreaterThan(35);
+  expect((result?.evidence ?? []).length).toBeGreaterThan(40);
   for (const evidence of result?.evidence ?? []) {
     expect(statSync(evidence.path).mode & 0o777).toBe(0o600);
     const raw = readFileSync(evidence.path, "utf8").trimEnd();
@@ -798,7 +850,7 @@ test("native full-35 mode binds its one exact fixture and privately retains succ
   await expect(
     applyFreshIntegrationSchema({
       ...args(original.fetchImpl, diagnosticsDir()),
-      mode: "native-full35",
+      mode: "native-full40",
     }),
   ).rejects.toThrow("D1 identity");
   expect(original.calls.some(isWriteCall)).toBe(false);
@@ -819,15 +871,15 @@ test("prefix-32 recovery skips the exact first 32 and writes only the projected 
     status: "APPLIED",
     phase: "recover-prefix32",
     databaseId,
-    coreVersion: "4.2.1",
+    coreVersion: "4.3.0",
     prefixLength: 32,
-    migrationCount: 35,
+    migrationCount: 40,
     applied: names.slice(32),
     skipped: names.slice(0, 32),
     mapSha256: integrationSchemaTestSupport.migrationMapSha256,
   });
   const writes = f.calls.filter(isWriteCall);
-  expect(writes).toHaveLength(3);
+  expect(writes).toHaveLength(8);
   expect(writes.every((call) => Array.isArray(call.body?.batch))).toBe(true);
   expect(
     f.calls.filter(
@@ -835,7 +887,7 @@ test("prefix-32 recovery skips the exact first 32 and writes only the projected 
         call.body?.sql ===
         "SELECT id, name FROM yurucommu_migrations ORDER BY id",
     ),
-  ).toHaveLength(6); // prefix, runner start, each suffix, final snapshot
+  ).toHaveLength(11); // prefix, runner start, each suffix, final snapshot
   expect(
     writes.map(
       (call) =>
@@ -844,7 +896,7 @@ test("prefix-32 recovery skips the exact first 32 and writes only the projected 
           ?.match(/VALUES \('([^']+)'/)?.[1],
     ),
   ).toEqual(names.slice(32));
-  expect(f.migrationScripts).toBe(3);
+  expect(f.migrationScripts).toBe(8);
   expect(f.ledger).toEqual([...names]);
   expect(
     f.db
@@ -943,22 +995,22 @@ test("prefix-32 recovery stops after one uncertain suffix batch and verifies the
   await expect(
     recoverPrefix32IntegrationSchema(args(f.fetchImpl)),
   ).rejects.toMatchObject({ phase: "POST_SCHEMA_INDETERMINATE" });
-  expect(f.migrationScripts).toBe(3);
-  expect(f.calls.filter(isWriteCall)).toHaveLength(3);
+  expect(f.migrationScripts).toBe(8);
+  expect(f.calls.filter(isWriteCall)).toHaveLength(8);
 });
 
-test("native full-35 mode refuses any full schema mismatch after the one-way migration sequence", async () => {
+test("native full-40 mode refuses any full schema mismatch after the one-way migration sequence", async () => {
   const f = fixture({
-    databaseName: nativeFull35DatabaseName,
+    databaseName: nativeFull40DatabaseName,
     schemaReadbackMismatch: true,
   });
   await expect(
     applyFreshIntegrationSchema({
       ...args(f.fetchImpl),
-      mode: "native-full35",
+      mode: "native-full40",
     }),
   ).rejects.toThrow("full schema objects/triggers differ");
-  expect(f.migrationScripts).toBe(35);
+  expect(f.migrationScripts).toBe(40);
   expect(f.ledger).toEqual([...names]);
 });
 
@@ -992,7 +1044,7 @@ test("0034 REST batch preserves Wrangler statement order, compound CASE trigger 
     originalScript,
     "0034_staged_media_retention.sql",
     raw,
-    "native-full35",
+    "native-full40",
   );
   const expected =
     integrationSchemaTestSupport.splitSqlStatements(projectedScript);

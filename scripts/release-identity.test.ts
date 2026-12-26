@@ -170,12 +170,12 @@ describe("release identity", () => {
         checkCandidate({
           tag,
           bundleDigest:
-            "3b952ec6c0ee048bfd303344f8053c21c01ae8bdca780db57c908c6e171d1bd0",
+            "6cebae0f583b259d7a4de5bd7a716583ffe344e82bc20ca9f7720c7420f048a1",
           manifestDigest: buildReleaseManifest({
             commit: candidateCommit,
             tag,
             bundleDigest:
-              "3b952ec6c0ee048bfd303344f8053c21c01ae8bdca780db57c908c6e171d1bd0",
+              "6cebae0f583b259d7a4de5bd7a716583ffe344e82bc20ca9f7720c7420f048a1",
           }).digest,
           assetUrl: releaseAssetUrl(tag, RELEASE_ASSET_NAME),
           manifestUrl: releaseAssetUrl(tag, "takosumi-artifact.json"),

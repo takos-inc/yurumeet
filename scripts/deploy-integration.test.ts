@@ -205,24 +205,28 @@ test("Cloudflare success envelopes accept null errors but fail closed on contrad
 test("target binds exact origin, resource prefix, source and published artifact", () => {
   const good = target();
   const root = readFileSync(resolve(import.meta.dir, "../main.tf"), "utf8");
-  const pin = JSON.parse(
-    readFileSync(resolve(import.meta.dir, "../release.lock.json"), "utf8"),
-  ).releases["v0.2.0"].artifact.sha256.slice(7);
-  const url =
-    "https://github.com/tako0614/yurumeet/releases/download/v0.2.0/worker.js";
+  const candidatePin =
+    "6cebae0f583b259d7a4de5bd7a716583ffe344e82bc20ca9f7720c7420f048a1";
+  const candidateUrl =
+    "https://github.com/takos-inc/yurumeet/releases/download/v0.2.3/worker.js";
   expect(() =>
-    assertPinnedRootDefaults(root, "v0.2.0", url, pin),
+    assertPinnedRootDefaults(root, "v0.2.3", candidateUrl, candidatePin),
   ).not.toThrow();
   const wrongDigestRoot = root.replace(
-    `default     = "${pin}"`,
+    `default     = "${candidatePin}"`,
     `default     = "${"0".repeat(64)}"`,
   );
   expect(wrongDigestRoot).not.toBe(root);
   expect(() =>
-    assertPinnedRootDefaults(wrongDigestRoot, "v0.2.0", url, pin),
+    assertPinnedRootDefaults(
+      wrongDigestRoot,
+      "v0.2.3",
+      candidateUrl,
+      candidatePin,
+    ),
   ).toThrow();
-  expect(loadIntegrationTarget(good.file).prefix).toBe(
-    "yurumeet-ga-20261012-0938",
+  expect(() => loadIntegrationTarget(good.file)).toThrow(
+    "root module default release identity differs from target",
   );
   for (const wrong of [
     { origin: "https://test.yurucommu.com" },

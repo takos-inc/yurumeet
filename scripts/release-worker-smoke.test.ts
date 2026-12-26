@@ -32,7 +32,7 @@ import type {
 const repo = new URL("../", import.meta.url).pathname;
 const temporaryDirectories: string[] = [];
 const smokeChildDeadlineMs = 30_000;
-// The normal smoke prepares one closed 35-migration D1 seed and runs five
+// The normal smoke prepares one closed 40-migration D1 seed and runs five
 // native stages. Let its 120s supervisor finish process-group termination and
 // pipe draining before the outer Bun timeout.
 const qualifyingSmokeChildDeadlineMs = 120_000 + 5_000;
@@ -262,7 +262,7 @@ async function syntheticClosedD1SeedFixture() {
     d1Path: paths.d1,
     databaseId: "yurumeet-d1-seed-test-id",
     schemaSha256,
-    migrationCount: 35,
+    migrationCount: 40,
     schemaFingerprintSha256: zeroDigest,
     relationshipsFingerprintSha256: zeroDigest,
     dataFingerprintSha256: zeroDigest,
@@ -399,7 +399,7 @@ describe("closed D1 schema seed", () => {
     ).toThrow("d1-seed-invalid");
   });
 
-  test("builds a checkpointed 35-migration closed D1 seed under Node, isolates clones, and rejects tampered fingerprints", async () => {
+  test("builds a checkpointed 40-migration closed D1 seed under Node, isolates clones, and rejects tampered fingerprints", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "yurumeet-d1-seed-native-test-"),
     );
@@ -588,7 +588,7 @@ try {
       throw new Error(`D1 seed probe failed: ${result.stderr.toString()}`);
     }
     expect(JSON.parse(result.stdout.toString())).toEqual({
-      migrationCount: 35,
+      migrationCount: 40,
       fileCount: expect.any(Number),
       hasWalSidecars: false,
       disposedRemovedRoot: true,
@@ -678,7 +678,7 @@ function countedBatchedSqliteAdapter(database: Database) {
 }
 
 describe("complete application D1 snapshot", () => {
-  test("batches the complete 35-migration schema with serial-equivalent fingerprints and bounded calls", async () => {
+  test("batches the complete 40-migration schema with serial-equivalent fingerprints and bounded calls", async () => {
     const { database, adapter } = await applicationDatabaseFixture(true);
     try {
       database.exec("CREATE TABLE restore_batch_probe (value BLOB)");
@@ -1065,7 +1065,7 @@ describe("release Worker smoke", () => {
         artifactSha256: `sha256:${createHash("sha256")
           .update(await Bun.file(artifactPath).bytes())
           .digest("hex")}`,
-        migrationCount: 35,
+        migrationCount: 40,
         tableCoverage: {
           applicationTableCount: expect.any(Number),
           snapshottedTables: expect.arrayContaining([
@@ -1097,7 +1097,7 @@ describe("release Worker smoke", () => {
         artifactSha256: `sha256:${createHash("sha256")
           .update(await Bun.file(artifactPath).bytes())
           .digest("hex")}`,
-        migrationCount: 35,
+        migrationCount: 40,
         tableCoverage: {
           applicationTableCount: expect.any(Number),
           snapshottedTables: expect.arrayContaining([

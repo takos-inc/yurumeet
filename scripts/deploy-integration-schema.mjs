@@ -20,9 +20,9 @@ import { Database } from "bun:sqlite";
 import { unstable_splitSqlQuery } from "wrangler";
 const API = "https://api.cloudflare.com/client/v4";
 const DATABASE_NAME = "yurumeet-ga-20261012-0938-db";
-const NATIVE_FULL35_DATABASE_NAME = "yurumeet-ga-20261012-0938-native-full35";
+const NATIVE_FULL40_DATABASE_NAME = "yurumeet-ga-20261012-0938-native-full40";
 const WORKER_NAME = "yurumeet-ga-20261012-0938";
-const CORE_VERSION = "4.2.1";
+const CORE_VERSION = "4.3.0";
 const PREFIX32_LENGTH = 32;
 const MAX_SCHEMA_OBJECTS = 600;
 const MAX_COUNTED_TABLES = 240;
@@ -46,7 +46,7 @@ const LEDGER_INIT_SQL = `CREATE TABLE IF NOT EXISTS ${LEDGER} (
         applied_at TEXT NOT NULL
       )`;
 
-// This map pins the SQL bytes admitted by the published Core 4.2.1 package.
+// This map pins the SQL bytes admitted by the published Core 4.3.0 package.
 const MIGRATIONS = Object.freeze({
   "0001_init.sql":
     "5f79b32320d842914891f21b0589a3e4e88fe3286a252ce541f2535680641651",
@@ -118,23 +118,33 @@ const MIGRATIONS = Object.freeze({
     "6a817184d23485cb9521cce3b089e9ad5fe56d634287dab7b9deb49e8de1ce02",
   "0036_notification_push_actor_fk_repair.sql":
     "42d29c6367e7e8aaaf363d344284b6bd7c701dc6341bd47a98f36b634bc8025b",
+  "0037_talk_observed_read.sql":
+    "d74c2cb06156502357a2b2fda147a21f37e7552758c5c64602f5f6a00a3e75b5",
+  "0038_inbound_object_deletions.sql":
+    "59352424792fe734f964cef00134a8a76606e4fb826979623c0907318eb4fb9d",
+  "0039_inbound_note_update_order.sql":
+    "e540337195fc2e5237f2a35a66fb915a3c647728182ff8b7f696c94d7d4284fb",
+  "0040_delivery_endpoint_recovery.sql":
+    "a751c30d8f40727d165fb22fe333f8d1410b9f6a0ab277423ad4a03ea98b38a8",
+  "0041_call_sessions_actor_scope.sql":
+    "b82ef7830955e1c8d7ca120d0d676fa4d3dc34c31dd18d9c9e5eecb5ebb28c48",
 });
 const MIGRATION_NAMES = Object.freeze(Object.keys(MIGRATIONS).sort());
 const MIGRATION_MAP_SHA256 =
-  "ac5d5c0da5ba84d94339f45fc5d1a61103ac65d36add75d9703c2201386b1b50";
+  "7e14a474c31541b320ab8c68fb07bcde24c54013b2063b40ac8792bd5fca242f";
 const EMPTY_SCHEMA_SQL = `SELECT type, name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' AND NOT (type = 'table' AND name IN (${RESERVED_D1_TABLES_SQL})) ORDER BY type, name`;
-const NATIVE_FULL35_SCHEMA_SQL = `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' AND NOT (type = 'table' AND name IN (${RESERVED_D1_TABLES_SQL})) ORDER BY type, name`;
-const NATIVE_FULL35_LEDGER_SQL = `SELECT id, name FROM ${LEDGER} ORDER BY id`;
-const NATIVE_FULL35_BACKFILL_SQL =
+const NATIVE_FULL40_SCHEMA_SQL = `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' AND NOT (type = 'table' AND name IN (${RESERVED_D1_TABLES_SQL})) ORDER BY type, name`;
+const NATIVE_FULL40_LEDGER_SQL = `SELECT id, name FROM ${LEDGER} ORDER BY id`;
+const NATIVE_FULL40_BACKFILL_SQL =
   "SELECT source_kind, cursor, complete FROM media_staged_backfill ORDER BY source_kind";
-const NATIVE_FULL35_MIGRATION = "0034_staged_media_retention.sql";
-const NATIVE_FULL35_MIGRATION_SHA256 =
+const NATIVE_FULL40_MIGRATION = "0034_staged_media_retention.sql";
+const NATIVE_FULL40_MIGRATION_SHA256 =
   "7acfe6567af5c4d569f3e523167a29f44370b9c0b207bc2365d4b49849c53d61";
-const NATIVE_FULL35_CASE_SELECT = `  SELECT CASE WHEN NEW.allow_ambiguous=0 AND EXISTS (
+const NATIVE_FULL40_CASE_SELECT = `  SELECT CASE WHEN NEW.allow_ambiguous=0 AND EXISTS (
     SELECT 1 FROM media_staged_ambiguity
     WHERE source_kind=NEW.source_kind AND source_id=NEW.source_id
   ) THEN RAISE(ABORT,'media reference invalid') END;`;
-const NATIVE_FULL35_CASE_SELECT_PROJECTED = NATIVE_FULL35_CASE_SELECT.replace(
+const NATIVE_FULL40_CASE_SELECT_PROJECTED = NATIVE_FULL40_CASE_SELECT.replace(
   "  SELECT CASE",
   "  SELECT (CASE",
 ).replace(" END;", " END);");
@@ -761,7 +771,7 @@ async function verifyCoreInputs(repo) {
   );
   insist(
     corePackage.version === CORE_VERSION,
-    "installed Core version is not the qualified 4.2.1 release",
+    "installed Core version is not the qualified 4.3.0 release",
   );
   const migrationsDir = join(coreDir, "migrations");
   const names = (await readdir(migrationsDir, { withFileTypes: true }))
@@ -770,7 +780,7 @@ async function verifyCoreInputs(repo) {
     .sort();
   insist(
     JSON.stringify(names) === JSON.stringify(MIGRATION_NAMES),
-    "Core migration file set differs from the qualified 35-file map",
+    "Core migration file set differs from the qualified 40-file map",
   );
   for (const name of MIGRATION_NAMES) {
     insist(
@@ -796,7 +806,7 @@ async function verifyCoreInputs(repo) {
       bundle.engine === "sqlite" &&
       Array.isArray(bundle.entries) &&
       bundle.entries.length === MIGRATION_NAMES.length,
-    "repository schema bundle is not the exact 35-migration shape",
+    "repository schema bundle is not the exact 40-migration shape",
   );
   // The portable bundle owns one deliberate D1-safe 0003 override. Validate
   // that bundle through its owning generator; the fresh native D1 lane below
@@ -824,24 +834,24 @@ async function verifyCoreInputs(repo) {
   return { migrationsDir, applyMigrations: runner.applyMigrations };
 }
 
-function projectNativeFull35Script(sql, migration, migrationSql) {
+function projectNativeFull40Script(sql, migration, migrationSql) {
   insist(
-    migration === NATIVE_FULL35_MIGRATION &&
-      sha256(migrationSql) === NATIVE_FULL35_MIGRATION_SHA256,
-    "native full-35 projection is pinned only to exact Core 0034 bytes",
+    migration === NATIVE_FULL40_MIGRATION &&
+      sha256(migrationSql) === NATIVE_FULL40_MIGRATION_SHA256,
+    "native full-40 projection is pinned only to exact Core 0034 bytes",
   );
   insist(
-    migrationSql.split(NATIVE_FULL35_CASE_SELECT).length === 2 &&
-      sql.split(NATIVE_FULL35_CASE_SELECT).length === 2,
+    migrationSql.split(NATIVE_FULL40_CASE_SELECT).length === 2 &&
+      sql.split(NATIVE_FULL40_CASE_SELECT).length === 2,
     "Core 0034 projection anchor must occur exactly once in the migration and runner script",
   );
   const projectedMigrationSql = migrationSql.replace(
-    NATIVE_FULL35_CASE_SELECT,
-    NATIVE_FULL35_CASE_SELECT_PROJECTED,
+    NATIVE_FULL40_CASE_SELECT,
+    NATIVE_FULL40_CASE_SELECT_PROJECTED,
   );
   const projected = sql.replace(
-    NATIVE_FULL35_CASE_SELECT,
-    NATIVE_FULL35_CASE_SELECT_PROJECTED,
+    NATIVE_FULL40_CASE_SELECT,
+    NATIVE_FULL40_CASE_SELECT_PROJECTED,
   );
   insist(
     projected ===
@@ -1041,7 +1051,7 @@ async function buildCoreReference(inputs, prefixLength) {
         sql,
         execution.migration,
         migrationSql,
-        prefixLength === MIGRATION_NAMES.length ? "native-full35" : "original",
+        prefixLength === MIGRATION_NAMES.length ? "native-full40" : "original",
       );
       if (
         prefixLength === MIGRATION_NAMES.length &&
@@ -1240,11 +1250,11 @@ function assertMigrationScript(
     `${migration} runner script differs from the exact pinned Core assembly`,
   );
   insist(
-    mode === "original" || mode === "native-full35",
+    mode === "original" || mode === "native-full40",
     "unknown integration schema proof mode",
   );
-  return mode === "native-full35" && migration === NATIVE_FULL35_MIGRATION
-    ? projectNativeFull35Script(sql, migration, migrationSql)
+  return mode === "native-full40" && migration === NATIVE_FULL40_MIGRATION
+    ? projectNativeFull40Script(sql, migration, migrationSql)
     : sql;
 }
 
@@ -1320,14 +1330,14 @@ async function assertFinalReadback(context, result) {
       JSON.stringify(result.applied) === JSON.stringify(MIGRATION_NAMES) &&
       Array.isArray(result.skipped) &&
       result.skipped.length === 0,
-    "Core runner did not apply the exact 35 migrations to the fresh database",
+    "Core runner did not apply the exact 40 migrations to the fresh database",
   );
   const ledger = await query(context, `SELECT name FROM ${LEDGER} ORDER BY id`);
   insist(
     Array.isArray(ledger) &&
       JSON.stringify(ledger.map((row) => row?.name)) ===
         JSON.stringify(MIGRATION_NAMES),
-    "fresh D1 ledger readback differs from the exact 35 migration map",
+    "fresh D1 ledger readback differs from the exact 40 migration map",
   );
   const tables = await query(
     context,
@@ -1348,7 +1358,7 @@ async function assertFinalReadback(context, result) {
   }
 }
 
-function readNativeFull35Reference(repo, inputs) {
+function readNativeFull40Reference(repo, inputs) {
   const db = new Database(":memory:");
   try {
     db.exec("PRAGMA foreign_keys=ON");
@@ -1364,23 +1374,23 @@ function readNativeFull35Reference(repo, inputs) {
         script,
         migration,
         migrationSql,
-        "native-full35",
+        "native-full40",
       );
       const batch = buildMigrationBatch(admitted, migration);
       db.transaction(() => {
         for (const statement of batch) db.exec(statement.sql);
       })();
     }
-    const schema = db.query(NATIVE_FULL35_SCHEMA_SQL).all();
-    const ledger = db.query(NATIVE_FULL35_LEDGER_SQL).all();
+    const schema = db.query(NATIVE_FULL40_SCHEMA_SQL).all();
+    const ledger = db.query(NATIVE_FULL40_LEDGER_SQL).all();
     const foreignKeyViolations = db.query("PRAGMA foreign_key_check").all();
-    const backfill = db.query(NATIVE_FULL35_BACKFILL_SQL).all();
+    const backfill = db.query(NATIVE_FULL40_BACKFILL_SQL).all();
     insist(
       JSON.stringify(ledger) ===
         JSON.stringify(
           MIGRATION_NAMES.map((name, index) => ({ id: index + 1, name })),
         ),
-      "offline Core reference ledger did not apply the exact ordered 35 migrations",
+      "offline Core reference ledger did not apply the exact ordered 40 migrations",
     );
     insist(
       foreignKeyViolations.length === 0,
@@ -1401,37 +1411,37 @@ function readNativeFull35Reference(repo, inputs) {
   }
 }
 
-async function assertNativeFull35Readback(context, result, reference) {
+async function assertNativeFull40Readback(context, result, reference) {
   insist(
     Array.isArray(result?.applied) &&
       JSON.stringify(result.applied) === JSON.stringify(MIGRATION_NAMES) &&
       Array.isArray(result.skipped) &&
       result.skipped.length === 0,
-    "Core runner did not apply the exact 35 migrations to the fresh diagnostic database",
+    "Core runner did not apply the exact 40 migrations to the fresh diagnostic database",
   );
   const [schema, ledger, foreignKeyViolations, backfill] = await Promise.all([
-    query(context, NATIVE_FULL35_SCHEMA_SQL),
-    query(context, NATIVE_FULL35_LEDGER_SQL),
+    query(context, NATIVE_FULL40_SCHEMA_SQL),
+    query(context, NATIVE_FULL40_LEDGER_SQL),
     query(context, "PRAGMA foreign_key_check"),
-    query(context, NATIVE_FULL35_BACKFILL_SQL),
+    query(context, NATIVE_FULL40_BACKFILL_SQL),
   ]);
   insist(
     JSON.stringify(ledger) === JSON.stringify(reference.ledger),
-    "native D1 ledger IDs/names differ from the pinned Core 35 reference",
+    "native D1 ledger IDs/names differ from the pinned Core 40 reference",
   );
   insist(
     foreignKeyViolations.length === 0 &&
       JSON.stringify(foreignKeyViolations) ===
         JSON.stringify(reference.foreignKeyViolations),
-    "native D1 foreign-key check differs from the pinned Core 35 reference",
+    "native D1 foreign-key check differs from the pinned Core 40 reference",
   );
   insist(
     JSON.stringify(backfill) === JSON.stringify(reference.backfill),
-    "native D1 media backfill seeds differ from the pinned Core 35 reference",
+    "native D1 media backfill seeds differ from the pinned Core 40 reference",
   );
   insist(
     JSON.stringify(schema) === JSON.stringify(reference.schema),
-    "native D1 full schema objects/triggers differ from the pinned Core 35 reference",
+    "native D1 full schema objects/triggers differ from the pinned Core 40 reference",
   );
 }
 
@@ -1537,7 +1547,7 @@ export async function recoverPrefix32IntegrationSchema({
         sql,
         execution.migration,
         migrationSql,
-        "native-full35",
+        "native-full40",
       );
       writesStarted = true;
       await writeMigration(context, script, execution.migration);
@@ -1583,7 +1593,7 @@ export async function recoverPrefix32IntegrationSchema({
   }
 }
 
-/** Apply the exact published Core 4.2.1 migration set to the isolated new D1. */
+/** Apply the exact published Core 4.3.0 migration set to the isolated new D1. */
 export async function applyFreshIntegrationSchema({
   accountId,
   databaseId,
@@ -1601,7 +1611,7 @@ export async function applyFreshIntegrationSchema({
   const root = resolve(repo);
   const privateDiagnosticsDir = validateDiagnosticsDir(diagnosticsDir, root);
   insist(
-    mode === "original" || mode === "native-full35",
+    mode === "original" || mode === "native-full40",
     "unknown integration schema proof mode",
   );
   const context = {
@@ -1610,26 +1620,26 @@ export async function applyFreshIntegrationSchema({
     token,
     fetchImpl,
     diagnosticsDir: privateDiagnosticsDir,
-    retainSuccessfulEvidence: mode === "native-full35",
+    retainSuccessfulEvidence: mode === "native-full40",
     successfulEvidence: [],
   };
   const expectedName =
-    mode === "native-full35" ? NATIVE_FULL35_DATABASE_NAME : DATABASE_NAME;
+    mode === "native-full40" ? NATIVE_FULL40_DATABASE_NAME : DATABASE_NAME;
   await assertExactD1Identity(context, expectedName);
   await assertNoTargetWorker(context);
   await assertEmptySchema(context);
   const inputs = await verifyCoreInputs(root);
   const reference =
-    mode === "native-full35"
-      ? readNativeFull35Reference(root, inputs)
+    mode === "native-full40"
+      ? readNativeFull40Reference(root, inputs)
       : undefined;
   await proveRestBatchAtomicity(context);
   // Every remote route uses the same pinned 0034 wire projection that passed
-  // the isolated full-35 comparison. `mode` selects fixture identity and
+  // the isolated full-40 comparison. `mode` selects fixture identity and
   // readback behavior; it never selects an unprojected migration path.
-  const result = await applyMigrations(context, root, inputs, "native-full35");
-  if (mode === "native-full35") {
-    await assertNativeFull35Readback(context, result, reference);
+  const result = await applyMigrations(context, root, inputs, "native-full40");
+  if (mode === "native-full40") {
+    await assertNativeFull40Readback(context, result, reference);
   } else {
     await assertFinalReadback(context, result);
   }
@@ -1640,10 +1650,10 @@ export async function applyFreshIntegrationSchema({
     migrationCount: MIGRATION_NAMES.length,
     migrations: [...MIGRATION_NAMES],
     mapSha256: MIGRATION_MAP_SHA256,
-    ...(mode === "native-full35"
+    ...(mode === "native-full40"
       ? {
           mode,
-          projectedMigration: NATIVE_FULL35_MIGRATION,
+          projectedMigration: NATIVE_FULL40_MIGRATION,
           evidence: context.successfulEvidence,
         }
       : {}),
@@ -1651,16 +1661,17 @@ export async function applyFreshIntegrationSchema({
 }
 
 export const integrationSchemaTestSupport = Object.freeze({
+  coreVersion: CORE_VERSION,
   migrationNames: MIGRATION_NAMES,
   migrationMapSha256: MIGRATION_MAP_SHA256,
   probeTable: PROBE_TABLE,
   probeLogTable: PROBE_LOG_TABLE,
   probeTrigger: PROBE_TRIGGER,
   assertMigrationScript,
-  projectNativeFull35Script,
-  readNativeFull35Reference,
-  nativeFull35DatabaseName: NATIVE_FULL35_DATABASE_NAME,
-  nativeFull35SchemaSql: NATIVE_FULL35_SCHEMA_SQL,
+  projectNativeFull40Script,
+  readNativeFull40Reference,
+  nativeFull40DatabaseName: NATIVE_FULL40_DATABASE_NAME,
+  nativeFull40SchemaSql: NATIVE_FULL40_SCHEMA_SQL,
   buildMigrationBatch,
   splitSqlStatements,
   assertEnvelope,

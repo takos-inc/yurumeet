@@ -256,7 +256,7 @@ function validClosedD1Seed(seed) {
     seed.databaseId.length > 0 &&
     typeof seed.schemaSha256 === "string" &&
     /^sha256:[0-9a-f]{64}$/.test(seed.schemaSha256) &&
-    seed.migrationCount === 35 &&
+    seed.migrationCount === 40 &&
     typeof seed.schemaFingerprintSha256 === "string" &&
     /^sha256:[0-9a-f]{64}$/.test(seed.schemaFingerprintSha256) &&
     typeof seed.relationshipsFingerprintSha256 === "string" &&
@@ -278,7 +278,7 @@ export function assertClosedD1SeedUnchanged(seed) {
 }
 
 /**
- * Apply the full 35-migration product bundle once onto a real empty Miniflare
+ * Apply the full 40-migration product bundle once onto a real empty Miniflare
  * D1 database, verify its complete schema/FK snapshot, close the runtime, and
  * checkpoint SQLite WAL so isolated stages can clone the closed D1 seed.
  */
@@ -572,8 +572,8 @@ async function applySchema(db, repoRoot) {
     bundle.apiVersion === "takosumi.resource-migrations/v1" &&
       bundle.engine === "sqlite" &&
       Array.isArray(bundle.entries) &&
-      bundle.entries.length === 35,
-    "schema-bundle-35",
+      bundle.entries.length === 40,
+    "schema-bundle-40",
   );
   for (const entry of bundle.entries) {
     requireEffect(
@@ -1420,7 +1420,7 @@ export async function qualifyStorageRestore({
         observedBlockedFetches: 0,
       },
       scope:
-        "same current artifact and physical D1/KV/R2 IDs; fresh 35-migration fixture actor, cookie, public Note and PNG; closed-store byte clone and reopen; no public v0.1.2 upgrade, real OIDC/token use or live custody; no product ownership policy inferred from fixture identity count",
+        "same current artifact and physical D1/KV/R2 IDs; fresh 40-migration fixture actor, cookie, public Note and PNG; closed-store byte clone and reopen; no public v0.1.2 upgrade, real OIDC/token use or live custody; no product ownership policy inferred from fixture identity count",
     };
   } catch (error) {
     primaryFailure = true;

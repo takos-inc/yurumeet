@@ -5,17 +5,17 @@ export type FreshIntegrationSchemaOptions = {
   repo: string;
   diagnosticsDir: string;
   fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
-  mode?: "original" | "native-full35";
+  mode?: "original" | "native-full40";
 };
 
 export type FreshIntegrationSchemaResult = {
   status: "APPLIED";
   databaseId: string;
-  coreVersion: "4.2.1";
-  migrationCount: 35;
+  coreVersion: "4.3.0";
+  migrationCount: 40;
   migrations: string[];
   mapSha256: string;
-  mode?: "native-full35";
+  mode?: "native-full40";
   projectedMigration?: "0034_staged_media_retention.sql";
   evidence?: Array<{ path: string; sha256: string }>;
 };
@@ -24,9 +24,9 @@ export type RecoverPrefix32IntegrationSchemaResult = {
   status: "APPLIED";
   phase: "recover-prefix32";
   databaseId: string;
-  coreVersion: "4.2.1";
+  coreVersion: "4.3.0";
   prefixLength: 32;
-  migrationCount: 35;
+  migrationCount: 40;
   applied: string[];
   skipped: string[];
   mapSha256: string;
@@ -41,6 +41,7 @@ export declare function recoverPrefix32IntegrationSchema(
 ): Promise<RecoverPrefix32IntegrationSchemaResult>;
 
 export declare const integrationSchemaTestSupport: Readonly<{
+  coreVersion: "4.3.0";
   migrationNames: readonly string[];
   migrationMapSha256: string;
   probeTable: string;
@@ -50,14 +51,14 @@ export declare const integrationSchemaTestSupport: Readonly<{
     sql: string,
     migration: string,
     migrationSql: string,
-    mode?: "original" | "native-full35",
+    mode?: "original" | "native-full40",
   ): string;
-  projectNativeFull35Script(
+  projectNativeFull40Script(
     sql: string,
     migration: string,
     migrationSql: string,
   ): string;
-  readNativeFull35Reference(
+  readNativeFull40Reference(
     repo: string,
     inputs: unknown,
   ): {
@@ -66,8 +67,8 @@ export declare const integrationSchemaTestSupport: Readonly<{
     foreignKeyViolations: unknown[];
     backfill: unknown[];
   };
-  nativeFull35DatabaseName: "yurumeet-ga-20261012-0938-native-full35";
-  nativeFull35SchemaSql: string;
+  nativeFull40DatabaseName: "yurumeet-ga-20261012-0938-native-full40";
+  nativeFull40SchemaSql: string;
   buildMigrationBatch(sql: string, migration: string): Array<{ sql: string }>;
   splitSqlStatements(sql: string): string[];
   assertEnvelope(
