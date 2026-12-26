@@ -29,7 +29,16 @@ const styles = await readFile(
 );
 const catalog = JSON.parse(
   await readFile(new URL("../.well-known/tcs.json", import.meta.url), "utf8"),
-) as { name: { ja: string }; description: { ja: string } };
+) as {
+  schemaVersion: string;
+  id: string;
+  modulePath: string;
+  kind: string;
+  surface: string;
+  provider: string;
+  name: { ja: string };
+  description: { ja: string };
+};
 const manifest = JSON.parse(
   await readFile(new URL("manifest.webmanifest", publicDir), "utf8"),
 ) as {
@@ -83,6 +92,25 @@ function metaContent(name: string): string {
 }
 
 describe("web app manifest", () => {
+  test("Store discovery selects the existing Edge v2 deployment module", async () => {
+    expect(catalog).toMatchObject({
+      schemaVersion: "tcs.repo/v1",
+      id: "yurumeet",
+      modulePath: "deploy/takoform-edge-v2",
+      kind: "worker",
+      surface: "service",
+      provider: "edge",
+    });
+    const module = await readFile(
+      new URL(`../${catalog.modulePath}/main.tf`, import.meta.url),
+      "utf8",
+    );
+    expect(module).toContain(
+      'source  = "registry.opentofu.org/takos-inc/edge"',
+    );
+    expect(module).toContain('version = "~> 2.0"');
+  });
+
   test("declares a standalone app rooted at this origin", () => {
     expect(manifest.id).toBe("/");
     expect(manifest.start_url).toBe("/");

@@ -9,10 +9,10 @@ import { fileURLToPath } from "node:url";
 // Core/API 4.2.0 sends standard Web Push from the server with a VAPID key
 // derived from ENCRYPTION_KEY; this product no longer ships a gateway key or
 // build-time push fallback, so browser push stays unconfigured on 4.1.x.
-// Core/API 4.2.1 accepts the Takosumi per-app claims (`app_role`) in the ID
-// token; 4.2.0 and earlier refuse them, so a fresh managed install never
-// creates its first owner.
-export const MINIMUM_PRODUCT_RELEASE = "4.2.1";
+// Core/API 4.2.1 added the per-app `app_role` claim needed for managed owner
+// login. The current published pair is 4.3.0; 4.2.0 and earlier refuse that
+// claim, so a fresh managed install never creates its first owner.
+export const MINIMUM_PRODUCT_RELEASE = "4.3.0";
 
 const PACKAGE_NAMES = ["@takosjp/yurucommu-core", "@takosjp/yurucommu-api"];
 const REQUIRED_API_EXPORTS = [

@@ -1422,8 +1422,8 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         );
         const result = await migrate(db, verified.migrationsDir, runner);
         need(
-          result.skipped.length === 19 && result.applied.length === 16,
-          "runner-19-skipped-16-applied",
+          result.skipped.length === 19 && result.applied.length === 21,
+          "runner-19-skipped-21-applied",
         );
         const expected = readdirSync(verified.migrationsDir)
           .filter((name) => name.endsWith(".sql"))
@@ -1431,7 +1431,7 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         need(
           JSON.stringify(await canonicalLedger(db)) ===
             JSON.stringify(expected),
-          "complete-ordered-35-ledger",
+            "complete-ordered-40-ledger",
         );
         need(
           JSON.stringify(
@@ -1626,7 +1626,7 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         coreVersion: PINS.candidateCore.version,
       },
       wrangler,
-      ledger: { physicalOld: 19, skipped: 19, applied: 16, canonicalNew: 35 },
+      ledger: { physicalOld: 19, skipped: 19, applied: 21, canonicalNew: 40 },
       oldClosed,
       migratedClosed,
       oldSchemaSha256: fixture.snapshot.schemaSha256,
@@ -1642,7 +1642,7 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         "independent-old-backup-reopen",
         "atomic-batch-failure-rollback",
         "physical-ledger-import",
-        "published-core-19-skip-16-apply",
+        "published-core-19-skip-21-apply",
         "0036-push-fk-repair",
         "all-old-row-projection",
         "closed-store-clone",

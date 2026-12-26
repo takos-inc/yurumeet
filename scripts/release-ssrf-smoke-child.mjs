@@ -305,7 +305,7 @@ async function schemaPreflight(bytes, rawConfig) {
   assert.deepEqual(
     schema.entries.map((entry) => entry.name),
     sourceNames,
-    "migration bundle entries differ from installed Core 4.2.1",
+    "migration bundle entries differ from installed Core 4.3.0",
   );
   for (const entry of schema.entries) {
     assert.deepEqual(
@@ -730,8 +730,8 @@ try {
       "utf8",
     ),
   ).version;
-  assert.equal(coreVersion, "4.2.1", "unexpected installed published Core");
-  assert.equal(apiVersion, "4.2.1", "unexpected installed published API");
+  assert.equal(coreVersion, "4.3.0", "unexpected installed published Core");
+  assert.equal(apiVersion, "4.3.0", "unexpected installed published API");
   const artifactHash = sha256(await readFile(artifact));
   const storage = await nativeSmokeStorage("yurumeet-native-ssrf-");
   tempRoot = storage.rootPath;

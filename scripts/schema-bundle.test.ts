@@ -84,18 +84,18 @@ describe("Takosumi relational schema bundle", () => {
     expect(bundleText).not.toContain('"sizeBytes"');
   });
 
-  test("bundles every migration shipped by the locked core 4.2.1 release", async () => {
+  test("bundles every migration shipped by the locked core 4.3.0 release", async () => {
     const provenance = await readSchemaBundleProvenance(repositoryRoot);
-    expect(provenance.lockedVersion).toBe("4.2.1");
-    expect(bundle.entries).toHaveLength(35);
+    expect(provenance.lockedVersion).toBe("4.3.0");
+    expect(bundle.entries).toHaveLength(40);
     expect(bundle.entries.at(-1)?.name).toBe(
-      "0036_notification_push_actor_fk_repair.sql",
+      "0041_call_sessions_actor_scope.sql",
     );
 
     const sourceNames = (await readdir(provenance.migrationDirectory))
       .filter((name) => name.endsWith(".sql"))
       .sort();
-    expect(sourceNames).toHaveLength(35);
+    expect(sourceNames).toHaveLength(40);
     expect(bundle.entries.map((entry) => entry.name)).toEqual(sourceNames);
   });
 

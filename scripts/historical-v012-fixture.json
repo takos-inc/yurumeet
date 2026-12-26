@@ -215,8 +215,8 @@
     }
   ],
   "candidateCore": {
-    "version": "4.1.14",
-    "migrationCount": 35,
+    "version": "4.3.0",
+    "migrationCount": 40,
     "0019Sha256": "97c3accaf2657cc65af2b1bd1bbb593b7d063c27ceeb7b100e031c654b403354",
     "0036Sha256": "42d29c6367e7e8aaaf363d344284b6bd7c701dc6341bd47a98f36b634bc8025b",
     "runnerSha256": "f5bb782ed83dccd0a4240ad6e813c651b39edf76d10587ed4ea0789572aa139d",
@@ -395,6 +395,31 @@
         "name": "0036_notification_push_actor_fk_repair.sql",
         "sha256": "42d29c6367e7e8aaaf363d344284b6bd7c701dc6341bd47a98f36b634bc8025b",
         "bytes": 18725
+      },
+      {
+        "name": "0037_talk_observed_read.sql",
+        "sha256": "d74c2cb06156502357a2b2fda147a21f37e7552758c5c64602f5f6a00a3e75b5",
+        "bytes": 9774
+      },
+      {
+        "name": "0038_inbound_object_deletions.sql",
+        "sha256": "59352424792fe734f964cef00134a8a76606e4fb826979623c0907318eb4fb9d",
+        "bytes": 561
+      },
+      {
+        "name": "0039_inbound_note_update_order.sql",
+        "sha256": "e540337195fc2e5237f2a35a66fb915a3c647728182ff8b7f696c94d7d4284fb",
+        "bytes": 1043
+      },
+      {
+        "name": "0040_delivery_endpoint_recovery.sql",
+        "sha256": "a751c30d8f40727d165fb22fe333f8d1410b9f6a0ab277423ad4a03ea98b38a8",
+        "bytes": 934
+      },
+      {
+        "name": "0041_call_sessions_actor_scope.sql",
+        "sha256": "b82ef7830955e1c8d7ca120d0d676fa4d3dc34c31dd18d9c9e5eecb5ebb28c48",
+        "bytes": 2651
       }
     ]
   },
