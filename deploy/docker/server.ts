@@ -49,6 +49,7 @@ type LocalRuntimeEnvKey = Exclude<keyof EnvVars, "APP_URL">;
 // Exhaustive passthrough map so TypeScript fails whenever EnvVars gains a new
 // setting without an explicit self-host decision.
 const ENV_PASSTHROUGH_KEY_SET: Record<LocalRuntimeEnvKey, true> = {
+  YURUCOMMU_EXPORT_MAX_BYTES: true,
   YURUCOMMU_RUNTIME_LANE: true,
   ENABLE_TAKOS_TOOLS: true,
   AUTH_PASSWORD_HASH: true,

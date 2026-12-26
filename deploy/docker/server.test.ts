@@ -11,6 +11,7 @@ import { PRODUCT_WIRE_IDENTITY } from "../../src/product-identity.ts";
 import { bindingTestScratchRoot } from "../../scripts/binding-test-scratch.ts";
 import {
   attachLocalDeliveryQueues,
+  buildLocalRuntimeEnvPassthrough,
   createMemoryKvStore,
   createSafeLocalStorage,
   createSafeStaticAssets,
@@ -23,6 +24,15 @@ import {
 
 const VALID_HEX_64 = "c".repeat(64);
 const VALID_SALT = "d".repeat(64);
+
+describe("buildLocalRuntimeEnvPassthrough", () => {
+  test("carries the explicit export byte cap from the operator environment", () => {
+    expect(
+      buildLocalRuntimeEnvPassthrough({ YURUCOMMU_EXPORT_MAX_BYTES: "4096" })
+        .YURUCOMMU_EXPORT_MAX_BYTES,
+    ).toBe("4096");
+  });
+});
 
 const tempDirs: string[] = [];
 const suiteTempDirs: string[] = [];
