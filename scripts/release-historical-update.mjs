@@ -1431,7 +1431,7 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         need(
           JSON.stringify(await canonicalLedger(db)) ===
             JSON.stringify(expected),
-            "complete-ordered-40-ledger",
+          "complete-ordered-40-ledger",
         );
         need(
           JSON.stringify(
