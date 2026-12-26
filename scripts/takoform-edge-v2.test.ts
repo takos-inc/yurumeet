@@ -172,6 +172,12 @@ test("checked-in Edge v2 descriptors pin every payload byte to one immutable com
     "utf8",
   );
   expect(variablesTf).toContain(
+    'default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/79a0e7b9cc1c4c7fad391057e8af1c858d5d7220/deploy/takoform-edge-v2/artifacts/worker-manifest.json"',
+  );
+  expect(variablesTf).toContain(
+    'default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/79a0e7b9cc1c4c7fad391057e8af1c858d5d7220/deploy/takoform-edge-v2/artifacts/schema-manifest.json"',
+  );
+  expect(variablesTf).toContain(
     createHash("sha256").update(workerBytes).digest("hex"),
   );
   expect(variablesTf).toContain(
