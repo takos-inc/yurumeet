@@ -40,6 +40,14 @@ export declare function recoverPrefix32IntegrationSchema(
   options: Omit<FreshIntegrationSchemaOptions, "mode">,
 ): Promise<RecoverPrefix32IntegrationSchemaResult>;
 
+export declare function verifyCoreInputs(repo: string): Promise<{
+  migrationsDir: string;
+  applyMigrations: (options: unknown) => Promise<{
+    applied: string[];
+    skipped: string[];
+  }>;
+}>;
+
 export declare const integrationSchemaTestSupport: Readonly<{
   coreVersion: "4.3.0";
   migrationNames: readonly string[];

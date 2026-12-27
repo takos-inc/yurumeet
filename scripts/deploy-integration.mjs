@@ -19,8 +19,13 @@ import { fileURLToPath } from "node:url";
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ORIGIN = "https://ga-meet-20261012.yurucommu.com";
 const PREFIX = "yurumeet-ga-20261012-0938";
-const NATIVE_FULL35_DATABASE = `${PREFIX}-native-full35`;
+const NATIVE_FULL40_DATABASE = `${PREFIX}-native-full40`;
 const TAG = "v0.2.0";
+// This historical Worker embeds Core/API 4.2.1 (see the immutable v0.2.0
+// baseline). It cannot authorize a Worker backed by the current 4.3.0 schema.
+// A later release needs its own published identity and embedded-version proof.
+const PUBLISHED_WORKER_CORE_VERSIONS = Object.freeze({ "v0.2.0": "4.2.1" });
+const INTEGRATION_SCHEMA_CORE_VERSION = "4.3.0";
 const PHASES = new Set([
   "preflight",
   "resources",
@@ -28,9 +33,14 @@ const PHASES = new Set([
   "recover-prefix32",
   "probe-case-parser",
   "probe-case-parser-comparison",
-  "native-full35",
+  "native-full40",
   "activate",
   "domain",
+]);
+const DIAGNOSTIC_PHASES = new Set([
+  "probe-case-parser",
+  "probe-case-parser-comparison",
+  "native-full40",
 ]);
 const RESOURCE_ADDRESSES = new Set([
   "random_id.encryption_key",
@@ -54,6 +64,13 @@ let diagnosticsDir;
 
 function insist(ok, message) {
   if (!ok) throw new Error(message);
+}
+export function assertIntegrationWorkerSchemaCompatibility(releaseTag) {
+  insist(
+    PUBLISHED_WORKER_CORE_VERSIONS[releaseTag] ===
+      INTEGRATION_SCHEMA_CORE_VERSION,
+    `published Worker ${releaseTag} is not qualified for Core/API ${INTEGRATION_SCHEMA_CORE_VERSION} schema`,
+  );
 }
 function own(value, keys, label) {
   insist(
@@ -152,6 +169,7 @@ export function parseIntegrationArgs(args) {
 }
 export function loadIntegrationTarget(
   path = process.env.YURUMEET_INTEGRATION_TARGET,
+  requireRootRelease = true,
 ) {
   const file = privatePath(path, "target");
   privatePath(dirname(file), "directory");
@@ -196,8 +214,10 @@ export function loadIntegrationTarget(
       /^[a-f0-9]{64}$/u.test(t.artifactSha256),
     "target artifact differs from the published release lock",
   );
-  const source = readFileSync(join(REPO, "main.tf"), "utf8");
-  assertPinnedRootDefaults(source, TAG, expectedUrl, t.artifactSha256);
+  if (requireRootRelease) {
+    const source = readFileSync(join(REPO, "main.tf"), "utf8");
+    assertPinnedRootDefaults(source, TAG, expectedUrl, t.artifactSha256);
+  }
   return { ...t, stateDir: dir, expectedUrl };
 }
 function sourceIsExact(t) {
@@ -377,7 +397,7 @@ export function assertWorkerScriptAbsent(value) {
     "Worker already exists; import/takeover is forbidden",
   );
 }
-export function assertCompleteNativeFull35D1Inventory(value) {
+export function assertCompleteNativeFull40D1Inventory(value) {
   const rows = value?.result;
   const info = value?.result_info;
   insist(
@@ -390,7 +410,7 @@ export function assertCompleteNativeFull35D1Inventory(value) {
       Number.isInteger(info.total_count) &&
       info.total_count === rows.length &&
       info.total_count <= 10000,
-    "native full-35 D1 inventory is not one complete unfiltered page",
+    "native full-40 D1 inventory is not one complete unfiltered page",
   );
   const ids = new Set();
   const names = new Set();
@@ -402,18 +422,18 @@ export function assertCompleteNativeFull35D1Inventory(value) {
         ) &&
         typeof row?.name === "string" &&
         row.name.length > 0,
-      "native full-35 D1 inventory contains a malformed identity",
+      "native full-40 D1 inventory contains a malformed identity",
     );
     insist(
       !ids.has(row.uuid) && !names.has(row.name),
-      "native full-35 D1 inventory repeats an identity",
+      "native full-40 D1 inventory repeats an identity",
     );
     ids.add(row.uuid);
     names.add(row.name);
   }
   insist(
-    !names.has(NATIVE_FULL35_DATABASE),
-    "native full-35 fixture name already exists; create-only phase refused",
+    !names.has(NATIVE_FULL40_DATABASE),
+    "native full-40 fixture name already exists; create-only phase refused",
   );
   return rows;
 }
@@ -714,14 +734,13 @@ async function schemaReady(t, activated = false) {
     .filter((name) => /^\d{4}_[^/]+\.sql$/u.test(name))
     .sort();
   insist(
-    expected.length === 35,
-    "published Core package does not have exactly 35 migrations",
+    expected.length === 40,
+    "published Core package does not have exactly 40 migrations",
   );
   insist(
     Array.isArray(rows) &&
-      JSON.stringify(rows.map((row) => row?.name).sort()) ===
-        JSON.stringify(expected),
-    "fresh D1 ledger differs from the exact published Core 35 migrations",
+      JSON.stringify(rows.map((row) => row?.name)) === JSON.stringify(expected),
+    "fresh D1 ledger differs from the exact published Core 40 migrations",
   );
   return db;
 }
@@ -910,50 +929,50 @@ async function attachDomain(t) {
   }
 }
 
-function nativeFull35Failure(error) {
+function nativeFull40Failure(error) {
   if (error && typeof error === "object") {
     try {
-      error.phase = "POST_NATIVE_FULL35_INDETERMINATE";
+      error.phase = "POST_NATIVE_FULL40_INDETERMINATE";
       return error;
     } catch {
       // Preserve the classification even for immutable error objects.
     }
   }
   const classified = new Error(String(error));
-  classified.phase = "POST_NATIVE_FULL35_INDETERMINATE";
+  classified.phase = "POST_NATIVE_FULL40_INDETERMINATE";
   return classified;
 }
 
-export async function withNativeFull35PostCreate(action) {
+export async function withNativeFull40PostCreate(action) {
   try {
     return await action();
   } catch (error) {
-    throw nativeFull35Failure(error);
+    throw nativeFull40Failure(error);
   }
 }
 
-export function writeNativeFull35CreateReceipt(
+export function writeNativeFull40CreateReceipt(
   receipt,
   writer = privateDiagnostic,
 ) {
   return writer(
-    "native-full35-create-receipt",
+    "native-full40-create-receipt",
     JSON.stringify(receipt, null, 2),
   );
 }
 
-async function createNativeFull35Fixture(t) {
+async function createNativeFull40Fixture(t) {
   const account = await api(t, "GET", `/accounts/${t.accountId}`);
   insist(
     account.result?.id === t.accountId,
-    "native full-35 account readback differs from the private target",
+    "native full-40 account readback differs from the private target",
   );
   const zone = await api(t, "GET", `/zones/${t.zoneId}`);
   insist(
     zone.result?.id === t.zoneId &&
       zone.result?.name === "yurucommu.com" &&
       zone.result?.account?.id === t.accountId,
-    "native full-35 zone does not belong to the exact account and product domain",
+    "native full-40 zone does not belong to the exact account and product domain",
   );
   assertWorkerScriptAbsent(
     await api(t, "GET", `/accounts/${t.accountId}/workers/scripts`),
@@ -963,8 +982,8 @@ async function createNativeFull35Fixture(t) {
     "GET",
     `/accounts/${t.accountId}/d1/database?page=1&per_page=10000`,
   );
-  const before = assertCompleteNativeFull35D1Inventory(inventory);
-  return withNativeFull35PostCreate(async () => {
+  const before = assertCompleteNativeFull40D1Inventory(inventory);
+  return withNativeFull40PostCreate(async () => {
     let response;
     let raw;
     try {
@@ -976,7 +995,7 @@ async function createNativeFull35Fixture(t) {
             Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ name: NATIVE_FULL35_DATABASE }),
+          body: JSON.stringify({ name: NATIVE_FULL40_DATABASE }),
           signal: AbortSignal.timeout(30000),
         },
       );
@@ -985,7 +1004,7 @@ async function createNativeFull35Fixture(t) {
       let diagnostic = "private diagnostics unavailable";
       try {
         diagnostic = privateDiagnostic(
-          "native-full35-create-transport",
+          "native-full40-create-transport",
           String(
             error instanceof Error ? `${error.name}: ${error.message}` : error,
           ),
@@ -994,7 +1013,7 @@ async function createNativeFull35Fixture(t) {
         diagnostic = `private diagnostic write failed: ${String(diagnosticError)}`;
       }
       throw new Error(
-        `native full-35 create outcome is indeterminate; ${diagnostic}; inspect D1 inventory before any retry`,
+        `native full-40 create outcome is indeterminate; ${diagnostic}; inspect D1 inventory before any retry`,
       );
     }
     let value;
@@ -1008,10 +1027,10 @@ async function createNativeFull35Fixture(t) {
       request: {
         method: "POST",
         path: `/accounts/${t.accountId}/d1/database`,
-        body: { name: NATIVE_FULL35_DATABASE },
+        body: { name: NATIVE_FULL40_DATABASE },
       },
       requestSha256: createHash("sha256")
-        .update(JSON.stringify({ name: NATIVE_FULL35_DATABASE }))
+        .update(JSON.stringify({ name: NATIVE_FULL40_DATABASE }))
         .digest("hex"),
       response: {
         status: response.status,
@@ -1022,7 +1041,7 @@ async function createNativeFull35Fixture(t) {
       },
       responseSha256: createHash("sha256").update(raw).digest("hex"),
     };
-    const receiptPath = writeNativeFull35CreateReceipt(receipt);
+    const receiptPath = writeNativeFull40CreateReceipt(receipt);
     if (
       !response.ok ||
       !isApiSuccess(value) ||
@@ -1030,11 +1049,11 @@ async function createNativeFull35Fixture(t) {
       !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(
         createResult.uuid,
       ) ||
-      createResult.name !== NATIVE_FULL35_DATABASE ||
+      createResult.name !== NATIVE_FULL40_DATABASE ||
       before.some((item) => item.uuid === createResult.uuid)
     ) {
       throw new Error(
-        `native full-35 create response did not prove a unique exact fixture; receipt: ${receiptPath}; inspect D1 inventory before any retry`,
+        `native full-40 create response did not prove a unique exact fixture; receipt: ${receiptPath}; inspect D1 inventory before any retry`,
       );
     }
     const databaseId = createResult.uuid;
@@ -1045,8 +1064,8 @@ async function createNativeFull35Fixture(t) {
     );
     insist(
       readback.result?.uuid === databaseId &&
-        readback.result?.name === NATIVE_FULL35_DATABASE,
-      "native full-35 created D1 UUID/name readback mismatch",
+        readback.result?.name === NATIVE_FULL40_DATABASE,
+      "native full-40 created D1 UUID/name readback mismatch",
     );
     const { applyFreshIntegrationSchema } =
       await import("./deploy-integration-schema.mjs");
@@ -1056,13 +1075,13 @@ async function createNativeFull35Fixture(t) {
       token: process.env.CLOUDFLARE_API_TOKEN,
       repo: REPO,
       diagnosticsDir,
-      mode: "native-full35",
+      mode: "native-full40",
     });
     return {
-      phase: "native-full35",
-      status: "NATIVE_FULL35_DIAGNOSTIC_APPLIED",
+      phase: "native-full40",
+      status: "NATIVE_FULL40_DIAGNOSTIC_APPLIED",
       databaseId,
-      databaseName: NATIVE_FULL35_DATABASE,
+      databaseName: NATIVE_FULL40_DATABASE,
       createReceipt: receiptPath,
       schemaProof,
     };
@@ -1071,11 +1090,20 @@ async function createNativeFull35Fixture(t) {
 
 export async function deployIntegration(args) {
   const phase = parseIntegrationArgs(args);
-  const t = loadIntegrationTarget();
+  const diagnostic = DIAGNOSTIC_PHASES.has(phase);
+  const t = loadIntegrationTarget(undefined, !diagnostic);
   diagnosticsDir = join(t.stateDir, "diagnostics");
   if (!existsSync(diagnosticsDir)) mkdirSync(diagnosticsDir, { mode: 0o700 });
   privatePath(diagnosticsDir, "directory");
   sourceIsExact(t);
+  if (!diagnostic) assertIntegrationWorkerSchemaCompatibility(t.releaseTag);
+  // The separate native fixture creates D1 before the schema adapter runs.
+  // Verify the published packages, SQL bytes and portable bundle first.
+  if (phase === "native-full40") {
+    const { verifyCoreInputs } =
+      await import("./deploy-integration-schema.mjs");
+    await verifyCoreInputs(REPO);
+  }
   if (phase === "preflight") {
     await noTakeover(t);
     return { phase, status: "READY", target: ORIGIN, releaseTag: TAG };
@@ -1134,8 +1162,8 @@ export async function deployIntegration(args) {
       mode: "comparison",
     });
   }
-  if (phase === "native-full35") {
-    return createNativeFull35Fixture(t);
+  if (phase === "native-full40") {
+    return createNativeFull40Fixture(t);
   }
   if (phase === "activate") {
     await schemaReady(t);

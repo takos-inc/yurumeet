@@ -2,6 +2,7 @@ import { build, stop } from "esbuild";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 
 import { PRODUCT_WIRE_IDENTITY } from "../src/product-identity.ts";
+import { readCheckedSchemaBundle } from "./generate-schema-bundle.ts";
 
 type StaticAsset = {
   contentType: string;
@@ -323,6 +324,7 @@ export default {
 }
 
 export async function main(): Promise<void> {
+  await readCheckedSchemaBundle();
   await run(["bun", "run", "build:client"]);
   const assets: Record<string, StaticAsset> = {};
   await collectAssets(distDir, assets);

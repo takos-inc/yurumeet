@@ -17,12 +17,13 @@ import {
   assertDomainInventory,
   assertDomainChangeset,
   assertInventoryPage,
+  assertIntegrationWorkerSchemaCompatibility,
   assertPinnedRootDefaults,
   assertStateAddresses,
   assertWorkerScriptAbsent,
-  assertCompleteNativeFull35D1Inventory,
-  withNativeFull35PostCreate,
-  writeNativeFull35CreateReceipt,
+  assertCompleteNativeFull40D1Inventory,
+  withNativeFull40PostCreate,
+  writeNativeFull40CreateReceipt,
   listFilteredDomains,
   loadIntegrationTarget,
   parseIntegrationArgs,
@@ -87,25 +88,35 @@ test("only the explicit integration phase syntax is accepted", () => {
   expect(
     parseIntegrationArgs([
       "--environment=integration",
-      "--phase=native-full35",
+      "--phase=native-full40",
     ]),
-  ).toBe("native-full35");
+  ).toBe("native-full40");
   for (const args of [
     ["--environment=production", "--phase=resources"],
     ["--environment=integration", "--phase=destroy"],
+    ["--environment=integration", "--phase=native-full35"],
     ["--environment=integration", "--phase=native-full36"],
     ["--environment=integration", "--phase=resources", "--auto-approve"],
   ])
     expect(() => parseIntegrationArgs(args)).toThrow();
 });
 
-test("native full-35 inventory requires one complete unique bounded D1 page and a fresh fixed name", () => {
+test("historical Worker cannot activate against Core/API 4.3.0 schema", () => {
+  expect(() => assertIntegrationWorkerSchemaCompatibility("v0.2.0")).toThrow(
+    "not qualified for Core/API 4.3.0 schema",
+  );
+  expect(() => assertIntegrationWorkerSchemaCompatibility("v0.2.3")).toThrow(
+    "not qualified for Core/API 4.3.0 schema",
+  );
+});
+
+test("native full-40 inventory requires one complete unique bounded D1 page and a fresh fixed name", () => {
   const rows = [
     { uuid: "11111111-2222-4333-8444-555555555555", name: "other-db" },
     { uuid: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", name: "another-db" },
   ];
   expect(
-    assertCompleteNativeFull35D1Inventory({
+    assertCompleteNativeFull40D1Inventory({
       success: true,
       result: rows,
       result_info: { page: 1, per_page: 10000, count: 2, total_count: 2 },
@@ -140,27 +151,27 @@ test("native full-35 inventory requires one complete unique bounded D1 page and 
     {
       success: true,
       result: [
-        { uuid: rows[0].uuid, name: "yurumeet-ga-20261012-0938-native-full35" },
+        { uuid: rows[0].uuid, name: "yurumeet-ga-20261012-0938-native-full40" },
       ],
       result_info: { page: 1, per_page: 10000, count: 1, total_count: 1 },
     },
   ];
   for (const value of rejected) {
-    expect(() => assertCompleteNativeFull35D1Inventory(value)).toThrow();
+    expect(() => assertCompleteNativeFull40D1Inventory(value)).toThrow();
   }
 });
 
-test("native full-35 create receipt persistence failures are post-create indeterminate", async () => {
+test("native full-40 create receipt persistence failures are post-create indeterminate", async () => {
   const receiptWriter = () => {
     throw new Error("private receipt disk failure");
   };
   await expect(
-    withNativeFull35PostCreate(async () =>
-      writeNativeFull35CreateReceipt({ uuid: "new-d1" }, receiptWriter),
+    withNativeFull40PostCreate(async () =>
+      writeNativeFull40CreateReceipt({ uuid: "new-d1" }, receiptWriter),
     ),
   ).rejects.toMatchObject({
     message: "private receipt disk failure",
-    phase: "POST_NATIVE_FULL35_INDETERMINATE",
+    phase: "POST_NATIVE_FULL40_INDETERMINATE",
   });
 });
 
@@ -228,6 +239,12 @@ test("target binds exact origin, resource prefix, source and published artifact"
   expect(() => loadIntegrationTarget(good.file)).toThrow(
     "root module default release identity differs from target",
   );
+  // Parser and native full-40 diagnostics retain this exact private target,
+  // without treating its historical Worker release as activation authority.
+  expect(loadIntegrationTarget(good.file, false)).toMatchObject({
+    releaseTag: "v0.2.0",
+    prefix: "yurumeet-ga-20261012-0938",
+  });
   for (const wrong of [
     { origin: "https://test.yurucommu.com" },
     { prefix: "yurumeet" },
@@ -235,7 +252,7 @@ test("target binds exact origin, resource prefix, source and published artifact"
     { artifactSha256: "0".repeat(64) },
     { sourceCommit: "HEAD" },
   ])
-    expect(() => loadIntegrationTarget(target(wrong).file)).toThrow();
+    expect(() => loadIntegrationTarget(target(wrong).file, false)).toThrow();
 });
 
 test("private target refuses broad permissions and state outside its private tree", () => {

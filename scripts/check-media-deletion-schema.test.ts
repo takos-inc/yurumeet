@@ -1148,7 +1148,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
     }
   });
 
-  test("blocks Version and Deployment writes for missing 0031–0036 or invalid Core query metadata", async () => {
+  test("blocks Version and Deployment writes for missing 0031–0041 or invalid Core query metadata", async () => {
     const modes = [
       ...CORE_UPGRADE_MIGRATIONS.map((name) => `missing:${name}` as const),
       "denied",
@@ -1173,7 +1173,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
         coreQueryMode,
       ).toBe(false);
       expect(result.stderr, coreQueryMode).toContain(
-        "Core 4.1.13 D1 preflight rejected schema metadata",
+        "Core 4.3.0 D1 preflight rejected schema metadata",
       );
       expect(result.stderr, coreQueryMode).toContain(
         "publication was not attempted",

@@ -77,14 +77,14 @@ describe("deploy contract", () => {
     );
   });
 
-  test("declares read-only migration 0030–0036 metadata preflights before Worker publication", () => {
+  test("declares read-only migration 0030–0041 metadata preflights before Worker publication", () => {
     const worker = surfaceOf("yurumeet-worker");
     expect(worker?.triggers).toEqual(["authority"]);
     expect(worker?.obligations.provenance).toContain(
       "read-only D1 metadata queries",
     );
     expect(worker?.obligations.provenance).toContain("migration 0030");
-    expect(worker?.obligations.provenance).toContain("migration 0031–0036");
+    expect(worker?.obligations.provenance).toContain("migration 0031–0041");
     expect(worker?.obligations.provenance).toContain(
       "without applying migrations or writing schema/data",
     );
@@ -93,7 +93,7 @@ describe("deploy contract", () => {
       /session-salt config blocks before .*gate/u,
     );
     expect(worker?.obligations["failure-handling"]).toContain(
-      "migration 0030–0036 metadata prerequisites blocks before Version upload",
+      "migration 0030–0041 metadata prerequisites blocks before Version upload",
     );
     expect(worker?.obligations["independent-review"]).toContain(
       "strict secret inheritance",
@@ -152,13 +152,13 @@ describe("deploy contract", () => {
     expect(integration?.obligations.provenance).toContain("v0.2.0");
     expect(integration?.obligations["post-conditions"]).toContain("fresh D1");
     expect(integration?.obligations["post-conditions"]).toContain(
-      "fresh-schema executes the pinned Core 4.2.1 migration set on that fresh D1 with the same exact 0034 CASE projection",
+      "fresh-schema executes the pinned Core 4.3.0 migration set on that fresh D1 with the same exact 0034 CASE projection",
     );
     expect(integration?.obligations["post-conditions"]).toContain(
       "recover-prefix32 accepts only the exact existing integration D1",
     );
     expect(integration?.obligations["post-conditions"]).toContain(
-      "writes only the final three pinned migration batches in order",
+      "writes only the final eight pinned migration batches in order",
     );
     expect(integration?.obligations["post-conditions"]).toContain(
       "probe-case-parser is diagnostic-only",
@@ -167,7 +167,7 @@ describe("deploy contract", () => {
       "probe-case-parser-comparison creates only the two remaining parenthesized/values fixtures",
     );
     expect(integration?.obligations["post-conditions"]).toContain(
-      "native-full35 creates only the one fixed standalone D1 fixture",
+      "native-full40 creates only the one fixed standalone D1 fixture",
     );
     expect(integration?.obligations["post-conditions"]).toContain(
       "the same exact 0034 CASE projection",
@@ -188,7 +188,7 @@ describe("deploy contract", () => {
       "before recover-prefix32 writes, reads only the exact D1 UUID/name from private OpenTofu state",
     );
     expect(integration?.obligations["pre-mutation-proof"]).toContain(
-      "native-full35 uses only the exact new name yurumeet-ga-20261012-0938-native-full35",
+      "native-full40 uses only the exact new name yurumeet-ga-20261012-0938-native-full40",
     );
     expect(integration?.obligations["pre-mutation-proof"]).toContain(
       "no retry, reuse, or deletion",
@@ -201,7 +201,7 @@ describe("deploy contract", () => {
       "POST_SCHEMA_INDETERMINATE",
       "PREFIX32_PREFLIGHT_REFUSED",
       "POST_PARSER_PROBE_INDETERMINATE",
-      "POST_NATIVE_FULL35_INDETERMINATE",
+      "POST_NATIVE_FULL40_INDETERMINATE",
       "POST_DOMAIN_INDETERMINATE",
     ]) {
       expect(integration?.obligations["failure-handling"]).toContain(phase);

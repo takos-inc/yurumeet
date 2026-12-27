@@ -1,10 +1,27 @@
 # Yurumeet integration qualification records
 
-## Current source candidate status (2026-12-26)
+## Current source candidate status (2026-12-27)
 
 The Store v0.2.2 selection reported for Yurumeet has a matching remote Git tag at `a171874aebbb00dcd0c363a1001ba94a93f541b1`, but the tagged source still declares package version `0.2.0` and its `release.lock.json` contains no v0.2.2 entry. Read-only requests for the v0.2.2 Worker and manifest release assets returned HTTP 404. No artifact pin has been invented. The next source candidate is v0.2.3 and is not tagged or published.
 
-The local candidate uses published Core/API 4.3.0 and 40 migrations. Its Edge v2 descriptor URLs and payload URLs use immutable commits and exact byte hashes. Synthetic migration, data-preserving update, and current Core integration-schema checks are local evidence only. No live D1 readback or mutation qualified the v0.2.3 candidate. The retained v0.2.0 / Core 4.2.1 / 35-migration fixture below is a historical baseline, and its old target is refused by the current source defaults before provider access.
+The local candidate uses published Core/API 4.3.0 and 40 migrations. Its Edge v2 descriptor URLs and payload URLs use immutable commits and exact byte hashes. Synthetic migration, data-preserving update, and current Core integration-schema checks are local evidence only. No live D1 readback or mutation qualified the v0.2.3 candidate. The retained v0.2.0 / Core 4.2.1 / 35-migration fixture below is a historical baseline.
+
+The current code-only preflight reads the active database metadata in a
+single query for the Core prerequisites from 0031 through 0041. The separate
+0030 check still runs. An old database missing these prerequisites cannot
+receive the Worker. The isolated integration path also requires a published
+Worker verified against the same Core/API pair. It refuses the historical
+Worker before provisioning resources, changing the application database or
+activating traffic.
+
+Only the parser diagnostics and `native-full40` are independent of Worker
+activation. They still require the exact historical target, owner and source
+checks. The latter uses the separate create-only
+`yurumeet-ga-20261012-0938-native-full40` name, validates the installed
+packages and 40 pinned SQL files before creation, and compares the resulting
+schema and ledger with the offline reference. It cannot reuse a previous
+fixture, activate a Worker, or transfer the old database. The current
+32-entry recovery path validates the eight remaining batches (0034–0041).
 
 ## Historical v0.2.0 / Core 4.2.1 integration target
 

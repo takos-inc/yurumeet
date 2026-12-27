@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
+import { metadataRows } from "./core-upgrade-fixture.ts";
 import { createHash } from "node:crypto";
 import {
   createYurumeetCodeOnlyProvider,
@@ -145,161 +145,6 @@ const schemaRows = [
     position: 0,
   },
 ];
-const tables: Record<string, string[]> = {
-  account_deletions: [
-    "id",
-    "root_actor_ap_id",
-    "root_public_key_pem",
-    "worker_token",
-    "lease_expires_at",
-  ],
-  account_deletion_targets: [
-    "actor_ap_id",
-    "operation_id",
-    "public_key_pem",
-    "cascade_complete",
-  ],
-  account_deletion_object_targets: ["object_ap_id", "operation_id"],
-  media_upload_attempts: [
-    "id",
-    "r2_key",
-    "uploader_ap_id",
-    "public_key_pem",
-    "phase",
-  ],
-  actor_write_assertions: ["id", "witness", "operation_id"],
-  outbox_revocations: ["activity_ap_id"],
-  delivery_queue: [
-    "reconcile_attempt",
-    "dlq_pending",
-    "processing_token",
-    "next_attempt_at",
-    "status",
-  ],
-  media_upload_lifetimes: [
-    "r2_key",
-    "upload_id",
-    "uploader_ap_id",
-    "public_key_pem",
-    "state",
-    "created_at",
-    "expires_at",
-  ],
-  media_staged_references: ["r2_key", "source_kind", "source_id"],
-  media_staged_ambiguity: ["source_kind", "source_id"],
-  media_staged_source_inputs: ["source_kind", "source_id", "payload"],
-  media_staged_backfill: ["source_kind", "cursor", "complete"],
-  media_blob_deletion_claims: [
-    "r2_key",
-    "uploader_ap_id",
-    "upload_id",
-    "created_at",
-  ],
-  media_blob_deletion_jobs: ["r2_key", "uploader_ap_id"],
-  notification_pushers: [
-    "id",
-    "actor_ap_id",
-    "product",
-    "kind",
-    "app_id",
-    "pushkey",
-    "pushkey_hash",
-    "gateway_url",
-    "data_json",
-    "last_seen_at",
-  ],
-  notification_push_jobs: [
-    "id",
-    "actor_ap_id",
-    "activity_ap_id",
-    "product",
-    "status",
-    "processing_token",
-    "pending_pusher_ids_json",
-    "next_attempt_at",
-  ],
-  actors: ["id"],
-  objects: ["id"],
-  activities: ["id"],
-};
-
-const indexes: Record<string, [string, string]> = {
-  account_deletions_root_idx: ["account_deletions", "root_actor_ap_id"],
-  media_upload_lifetimes_due_idx: [
-    "media_upload_lifetimes",
-    "state,expires_at,r2_key",
-  ],
-  media_blob_deletion_jobs_uploader_idx: [
-    "media_blob_deletion_jobs",
-    "uploader_ap_id",
-  ],
-  notification_pushers_actor_product_idx: [
-    "notification_pushers",
-    "actor_ap_id,product",
-  ],
-  notification_push_jobs_actor_activity_idx: [
-    "notification_push_jobs",
-    "actor_ap_id,activity_ap_id",
-  ],
-};
-
-const triggers: Record<string, string> = {
-  media_upload_attempts_insert: "media_upload_attempts",
-  account_deletion_actors_insert: "actors",
-  outbox_revocations_after_object_delete: "objects",
-  outbox_revocations_after_activity_delete: "activities",
-  media_staged_lifetime_admission: "media_upload_lifetimes",
-  media_staged_claim_proof: "media_upload_lifetimes",
-  media_blob_claim_admission: "media_blob_deletion_claims",
-  media_blob_account_target_release: "account_deletion_targets",
-  account_deletion_notification_pushers_insert: "notification_pushers",
-  account_deletion_notification_pushers_update: "notification_pushers",
-  account_deletion_notification_push_jobs_insert: "notification_push_jobs",
-};
-
-function metadataRows(options: { actorForeignKey?: boolean } = {}) {
-  const db = new Database(":memory:");
-  try {
-    db.exec(
-      "CREATE TABLE yurucommu_migrations (name TEXT PRIMARY KEY, applied_at TEXT)",
-    );
-    for (const name of CORE_UPGRADE_MIGRATIONS) {
-      db.query("INSERT INTO yurucommu_migrations (name) VALUES (?)").run(name);
-    }
-    for (const [table, columns] of Object.entries(tables)) {
-      const foreignKey =
-        options.actorForeignKey && table === "notification_pushers"
-          ? ", FOREIGN KEY (actor_ap_id) REFERENCES actors(id) ON DELETE CASCADE"
-          : "";
-      db.exec(
-        `CREATE TABLE ${table} (${columns.map((column) => `${column} TEXT`).join(",")}${foreignKey})`,
-      );
-    }
-    for (const [index, [table, columns]] of Object.entries(indexes)) {
-      db.exec(`CREATE INDEX ${index} ON ${table}(${columns})`);
-    }
-    db.exec(
-      "CREATE INDEX delivery_queue_reconcile_due_idx ON delivery_queue(next_attempt_at) WHERE status = 'dead_letter' AND dlq_pending = 1",
-    );
-    db.exec("CREATE VIEW media_staged_normalized AS SELECT 1 AS value");
-    db.exec("CREATE VIEW media_blob_deletion_claimable AS SELECT 1 AS value");
-    for (const [trigger, table] of Object.entries(triggers)) {
-      const guard = trigger.startsWith("account_deletion_notification_push")
-        ? "SELECT CASE WHEN EXISTS(SELECT 1 FROM account_deletion_targets) AND EXISTS(SELECT 1 FROM actor_write_assertions) THEN RAISE(ABORT, 'account deletion reserved') END;"
-        : "SELECT 1;";
-      db.exec(
-        `CREATE TRIGGER ${trigger} BEFORE INSERT ON ${table} BEGIN ${guard} END`,
-      );
-    }
-    return db.query(CORE_UPGRADE_SCHEMA_QUERY).all() as Record<
-      string,
-      unknown
-    >[];
-  } finally {
-    db.close();
-  }
-}
-
 const upgradeRows = metadataRows();
 
 const version = (
@@ -603,7 +448,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
     expect(upgrade).toEqual({
       kind: "yurumeet.core-upgrade-schema@v1",
       migrations: CORE_UPGRADE_MIGRATIONS,
-      scope: "migration-0031-through-0036-prerequisites",
+      scope: "migration-0031-through-0041-prerequisites",
     });
     expect(
       calls

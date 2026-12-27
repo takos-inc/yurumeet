@@ -1080,7 +1080,7 @@ export function createYurumeetCodeOnlyProvider({
     } catch {
       // Keep a useful, bounded preflight diagnosis without forwarding metadata
       // rows or an arbitrary exception message into operator output.
-      throw failure("Core 4.1.13 D1 preflight rejected schema metadata");
+      throw failure("Core 4.3.0 D1 preflight rejected schema metadata");
     }
   }
   async function uploadCodeOnly({

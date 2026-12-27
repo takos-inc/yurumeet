@@ -4,7 +4,7 @@ export const CORE_UPGRADE_SCHEMA_QUERY: string;
 export type CoreUpgradeSchemaQualification = {
   kind: "yurumeet.core-upgrade-schema@v1";
   migrations: string[];
-  scope: "migration-0031-through-0036-prerequisites";
+  scope: "migration-0031-through-0041-prerequisites";
 };
 
 export function validateCoreUpgradeQueryResults(

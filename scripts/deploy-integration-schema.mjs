@@ -764,14 +764,30 @@ function buildAtomicityProbeBatch() {
   return statements.map((statement) => ({ sql: statement }));
 }
 
-async function verifyCoreInputs(repo) {
+export async function verifyCoreInputs(repo) {
   const coreDir = join(repo, "node_modules/@takosjp/yurucommu-core");
   const corePackage = JSON.parse(
     await readFile(join(coreDir, "package.json"), "utf8"),
   );
+  const apiPackage = JSON.parse(
+    await readFile(
+      join(repo, "node_modules/@takosjp/yurucommu-api/package.json"),
+      "utf8",
+    ),
+  );
   insist(
-    corePackage.version === CORE_VERSION,
-    "installed Core version is not the qualified 4.3.0 release",
+    corePackage.version === CORE_VERSION && apiPackage.version === CORE_VERSION,
+    "installed Core/API versions are not the qualified 4.3.0 release",
+  );
+  const { lockedPackageVersion } = await import(
+    pathToFileURL(join(repo, "scripts/check-core-release.mjs")).href
+  );
+  insist(
+    lockedPackageVersion(
+      await readFile(join(repo, "bun.lock"), "utf8"),
+      "@takosjp/yurucommu-api",
+    ) === CORE_VERSION,
+    "locked API version is not the qualified 4.3.0 release",
   );
   const migrationsDir = join(coreDir, "migrations");
   const names = (await readdir(migrationsDir, { withFileTypes: true }))
@@ -1466,7 +1482,7 @@ async function assertRecoveryFinalReadback(context, result, reference) {
       JSON.stringify(result.applied) === JSON.stringify(expectedApplied) &&
       Array.isArray(result?.skipped) &&
       JSON.stringify(result.skipped) === JSON.stringify(expectedSkipped),
-    "Core runner did not skip the exact prefix and apply only the final three migrations",
+    "Core runner did not skip the exact prefix and apply only the final eight migrations",
   );
   await readRemoteCoreSnapshot(context, reference);
 }
@@ -1537,7 +1553,7 @@ export async function recoverPrefix32IntegrationSchema({
       const expectedName = MIGRATION_NAMES[PREFIX32_LENGTH + migrationsApplied];
       insist(
         expectedName && execution.migration === expectedName,
-        "Core runner migration order differs from the exact final-three suffix",
+        "Core runner migration order differs from the exact final-eight suffix",
       );
       const migrationSql = await readFile(
         join(inputs.migrationsDir, execution.migration),

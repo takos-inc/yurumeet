@@ -17,6 +17,10 @@ import { Writable } from "node:stream";
 import { FormData, Miniflare } from "miniflare";
 import { unstable_splitSqlQuery } from "wrangler";
 
+import {
+  readCheckedSchemaBundle,
+  serializeSchemaBundle,
+} from "./generate-schema-bundle.ts";
 import { createManagedNativeRuntime } from "./native-runtime-stdio.mjs";
 import { createSyntheticRestoreIssuer } from "./release-storage-oidc.mjs";
 
@@ -247,6 +251,14 @@ async function checkpointClosedSqliteDirectory(root) {
   requireEffect(sqliteFiles > 0, "d1-seed-sqlite-missing");
 }
 
+const installedMigrationCount = readdirSync(
+  new URL(
+    "../node_modules/@takosjp/yurucommu-core/migrations/",
+    import.meta.url,
+  ),
+  { withFileTypes: true },
+).filter((entry) => entry.isFile() && entry.name.endsWith(".sql")).length;
+
 function validClosedD1Seed(seed) {
   return Boolean(
     seed &&
@@ -256,7 +268,8 @@ function validClosedD1Seed(seed) {
     seed.databaseId.length > 0 &&
     typeof seed.schemaSha256 === "string" &&
     /^sha256:[0-9a-f]{64}$/.test(seed.schemaSha256) &&
-    seed.migrationCount === 40 &&
+    installedMigrationCount >= 40 &&
+    seed.migrationCount === installedMigrationCount &&
     typeof seed.schemaFingerprintSha256 === "string" &&
     /^sha256:[0-9a-f]{64}$/.test(seed.schemaFingerprintSha256) &&
     typeof seed.relationshipsFingerprintSha256 === "string" &&
@@ -278,7 +291,7 @@ export function assertClosedD1SeedUnchanged(seed) {
 }
 
 /**
- * Apply the full 40-migration product bundle once onto a real empty Miniflare
+ * Apply the complete locked product bundle once onto a real empty Miniflare
  * D1 database, verify its complete schema/FK snapshot, close the runtime, and
  * checkpoint SQLite WAL so isolated stages can clone the closed D1 seed.
  */
@@ -563,17 +576,24 @@ function cookieFrom(response) {
   return raw;
 }
 
-async function applySchema(db, repoRoot) {
-  const bytes = readFileSync(
-    resolve(repoRoot, "deploy/takoform/migrations/schema-bundle.json"),
+async function readReleaseSchema(repoRoot) {
+  // Individually valid digests cannot establish that the last migration
+  // shipped with the installed Worker is present. Match all bytes in order.
+  return Buffer.from(
+    serializeSchemaBundle(await readCheckedSchemaBundle(repoRoot)),
   );
+}
+
+async function applySchema(db, repoRoot) {
+  const bytes = await readReleaseSchema(repoRoot);
   const bundle = JSON.parse(bytes.toString("utf8"));
   requireEffect(
     bundle.apiVersion === "takosumi.resource-migrations/v1" &&
       bundle.engine === "sqlite" &&
       Array.isArray(bundle.entries) &&
-      bundle.entries.length === 40,
-    "schema-bundle-40",
+      installedMigrationCount >= 40 &&
+      bundle.entries.length === installedMigrationCount,
+    "schema-bundle-complete",
   );
   for (const entry of bundle.entries) {
     requireEffect(
@@ -1078,11 +1098,7 @@ export async function qualifyStorageRestore({
   );
   if (d1Seed !== undefined) {
     assertClosedD1SeedUnchanged(d1Seed);
-    const currentSchemaSha256 = sha256(
-      readFileSync(
-        resolve(repoRoot, "deploy/takoform/migrations/schema-bundle.json"),
-      ),
-    );
+    const currentSchemaSha256 = sha256(await readReleaseSchema(repoRoot));
     requireEffect(
       d1Seed.schemaSha256 === currentSchemaSha256,
       "d1-seed-schema-bundle-mismatch",
@@ -1419,8 +1435,7 @@ export async function qualifyStorageRestore({
           : "denied-locally-by-miniflare-outbound-service",
         observedBlockedFetches: 0,
       },
-      scope:
-        "same current artifact and physical D1/KV/R2 IDs; fresh 40-migration fixture actor, cookie, public Note and PNG; closed-store byte clone and reopen; no public v0.1.2 upgrade, real OIDC/token use or live custody; no product ownership policy inferred from fixture identity count",
+      scope: `same current artifact and physical D1/KV/R2 IDs; fresh ${schema.migrationCount}-migration fixture actor, cookie, public Note and PNG; closed-store byte clone and reopen; no public v0.1.2 upgrade, real OIDC/token use or live custody; no product ownership policy inferred from fixture identity count`,
     };
   } catch (error) {
     primaryFailure = true;

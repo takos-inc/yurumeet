@@ -17,13 +17,19 @@ export type IntegrationPhase =
   | "recover-prefix32"
   | "probe-case-parser"
   | "probe-case-parser-comparison"
-  | "native-full35"
+  | "native-full40"
   | "activate"
   | "domain";
 
 export function parseIntegrationArgs(args: string[]): IntegrationPhase;
+export function assertIntegrationWorkerSchemaCompatibility(
+  releaseTag: string,
+): void;
 export function isApiSuccess(value: unknown): boolean;
-export function loadIntegrationTarget(path?: string): IntegrationTarget;
+export function loadIntegrationTarget(
+  path?: string,
+  requireRootRelease?: boolean,
+): IntegrationTarget;
 export function assertPinnedRootDefaults(
   source: string,
   releaseTag: string,
@@ -43,13 +49,13 @@ export function assertCreateOnlyPlan(
 ): void;
 export function assertDomainChangeset(changeset: unknown): void;
 export function assertWorkerScriptAbsent(value: unknown): void;
-export function assertCompleteNativeFull35D1Inventory(
+export function assertCompleteNativeFull40D1Inventory(
   value: unknown,
 ): unknown[];
-export function withNativeFull35PostCreate<T>(
+export function withNativeFull40PostCreate<T>(
   action: () => T | Promise<T>,
 ): Promise<T>;
-export function writeNativeFull35CreateReceipt(
+export function writeNativeFull40CreateReceipt(
   receipt: unknown,
   writer?: (label: string, output: string) => string,
 ): string;
