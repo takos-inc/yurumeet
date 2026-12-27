@@ -7,6 +7,7 @@ import {
   Show,
 } from "solid-js";
 import {
+  callbackFailureMessage,
   claimTakosumiOidcAutoStart,
   parseAuthConfig,
   shouldAutoStartTakosumiOidc,
@@ -84,8 +85,9 @@ export function SignedOut(props: { origin: string }) {
   const [authConfig, setAuthConfig] = createSignal<AuthConfig | null>(null);
 
   const [authConfigError, setAuthConfigError] = createSignal(false);
-  const [callbackFailed, setCallbackFailed] = createSignal(false);
-  let receivedCallbackError = false;
+  const [callbackFailure, setCallbackFailure] = createSignal<string | null>(
+    null,
+  );
   let mounted = true;
   let configGeneration = 0;
   onCleanup(() => {
@@ -114,7 +116,7 @@ export function SignedOut(props: { origin: string }) {
       if (!mounted || generation !== configGeneration) return;
       setAuthConfig(config);
       if (
-        !receivedCallbackError &&
+        !callbackFailure() &&
         shouldAutoStartTakosumiOidc(config) &&
         claimTakosumiOidcAutoStart()
       ) {
@@ -136,8 +138,7 @@ export function SignedOut(props: { origin: string }) {
   onMount(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.has("error")) {
-      receivedCallbackError = true;
-      setCallbackFailed(true);
+      setCallbackFailure(callbackFailureMessage(params.get("error")));
       suppressTakosumiOidcAutoStart();
       // Never reflect callback error details into the page. Keep unrelated
       // route/query/hash state while consuming the failure once.
@@ -162,10 +163,7 @@ export function SignedOut(props: { origin: string }) {
   const visibleError = () =>
     authConfigError()
       ? "認証方法を取得できませんでした。接続を確認して再試行してください。"
-      : (error() ??
-        (callbackFailed()
-          ? "外部アカウントでのログインに失敗しました。もう一度お試しください。"
-          : null));
+      : (error() ?? callbackFailure());
 
   const login = async () => {
     const value = password();

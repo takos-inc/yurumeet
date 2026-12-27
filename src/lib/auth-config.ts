@@ -11,6 +11,13 @@ export interface AuthConfig {
 
 const PROVIDER_ID = /^[a-z0-9_-]+$/;
 
+export function callbackFailureMessage(code: string | null): string {
+  // Callback parameters are untrusted. Show only our own messages.
+  return code === "oidc_issuer_unavailable"
+    ? "ログイン先の確認が必要です。アプリの管理者に連絡してください。"
+    : "外部アカウントでのログインに失敗しました。もう一度お試しください。";
+}
+
 export function parseAuthConfig(value: unknown): AuthConfig | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;

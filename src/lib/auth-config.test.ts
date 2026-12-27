@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  callbackFailureMessage,
   claimTakosumiOidcAutoStart,
   parseAuthConfig,
   shouldAutoStartTakosumiOidc,
@@ -7,6 +8,16 @@ import {
 } from "./auth-config.ts";
 
 describe("Yurumeet auth configuration", () => {
+  test("issuer recovery goes to the owner without echoing callback data", () => {
+    expect(callbackFailureMessage("oidc_issuer_unavailable")).toBe(
+      "ログイン先の確認が必要です。アプリの管理者に連絡してください。",
+    );
+    for (const code of [null, "access_denied", "oidc_issuer_unavailable?a=b"])
+      expect(callbackFailureMessage(code)).toBe(
+        "外部アカウントでのログインに失敗しました。もう一度お試しください。",
+      );
+  });
+
   test("accepts the server auth provider response", () => {
     expect(
       parseAuthConfig({
