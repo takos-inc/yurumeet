@@ -275,6 +275,7 @@ export default {
       : { ...bindings, ASSETS: embeddedAssetsFetcher };
     return withYurumeetDocumentPolicy(
       await backendApp.fetch(request, runtimeEnv as Env, ctx),
+      request,
     );
   },
 

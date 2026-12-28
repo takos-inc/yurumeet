@@ -642,6 +642,8 @@ export async function createSafeLocalStorage(
 // In-memory KV adapter (implements public IKeyValueStore)
 // ---------------------------------------------------------------------------
 
+const MEMORY_KV_SWEEP_THRESHOLD = 1024;
+
 export function createMemoryKvStore(): IKeyValueStore {
   const store = new Map<
     string,
@@ -649,6 +651,13 @@ export function createMemoryKvStore(): IKeyValueStore {
   >();
 
   const nowSeconds = () => Math.floor(Date.now() / 1000);
+  const sweepExpired = (now: number) => {
+    for (const [name, entry] of store.entries()) {
+      if (entry.expiration !== undefined && entry.expiration <= now) {
+        store.delete(name);
+      }
+    }
+  };
 
   async function get(
     key: string,
@@ -668,7 +677,7 @@ export function createMemoryKvStore(): IKeyValueStore {
   ): Promise<string | ArrayBuffer | unknown | null> {
     const entry = store.get(key);
     if (!entry) return null;
-    if (entry.expiration && entry.expiration < nowSeconds()) {
+    if (entry.expiration !== undefined && entry.expiration <= nowSeconds()) {
       store.delete(key);
       return null;
     }
@@ -693,10 +702,14 @@ export function createMemoryKvStore(): IKeyValueStore {
         text = new TextDecoder().decode(bytes);
       }
 
+      const now = nowSeconds();
+      if (store.size >= MEMORY_KV_SWEEP_THRESHOLD) {
+        sweepExpired(now);
+      }
       const expiration =
         options?.expiration ??
         (options?.expirationTtl !== undefined
-          ? nowSeconds() + options.expirationTtl
+          ? now + options.expirationTtl
           : undefined);
       store.set(key, {
         value: text,
@@ -715,7 +728,7 @@ export function createMemoryKvStore(): IKeyValueStore {
         metadata?: unknown;
       }> = [];
       for (const [name, entry] of store.entries()) {
-        if (entry.expiration && entry.expiration < now) {
+        if (entry.expiration !== undefined && entry.expiration <= now) {
           store.delete(name);
           continue;
         }
@@ -930,8 +943,11 @@ export async function runMigrations(
 // Product-wired Yurumeet HTTP handler
 // ---------------------------------------------------------------------------
 
-export function applyYurumeetResponsePolicy(response: Response): Response {
-  const withDocPolicy = withYurumeetDocumentPolicy(response);
+export function applyYurumeetResponsePolicy(
+  response: Response,
+  request?: Request,
+): Response {
+  const withDocPolicy = withYurumeetDocumentPolicy(response, request);
   if (withDocPolicy.status === 101) return withDocPolicy;
   if (withDocPolicy.headers.has("x-content-type-options")) {
     return withDocPolicy;
@@ -962,6 +978,7 @@ export function createYurumeetDockerApp() {
     ): Promise<Response> {
       return applyYurumeetResponsePolicy(
         await backendApp.fetch(request, env, ctx),
+        request,
       );
     },
   };

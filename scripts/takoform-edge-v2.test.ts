@@ -147,6 +147,28 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
       "utf8",
     );
     expect(variablesTf).toContain(result.tfvars.schema_manifest_sha256);
+
+    const committedWorkerBytes = await readFile(
+      new URL(
+        "../deploy/takoform-edge-v2/artifacts/takos-worker.js",
+        import.meta.url,
+      ),
+    );
+    const committedWorkerManifestBytes = await readFile(
+      new URL(
+        "../deploy/takoform-edge-v2/artifacts/worker-manifest.json",
+        import.meta.url,
+      ),
+    );
+    const committedWorkerManifest = JSON.parse(
+      committedWorkerManifestBytes.toString("utf8"),
+    );
+    expect(committedWorkerManifest.files[0]?.sha256).toBe(
+      createHash("sha256").update(committedWorkerBytes).digest("hex"),
+    );
+    expect(variablesTf).toContain(
+      createHash("sha256").update(committedWorkerManifestBytes).digest("hex"),
+    );
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
