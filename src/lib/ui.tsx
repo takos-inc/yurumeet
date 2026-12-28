@@ -1,7 +1,8 @@
 import { Show, type JSX } from "solid-js";
 import { A } from "@solidjs/router";
-import { serverUrl } from "../server-config.ts";
 import { splitHighlight } from "./message-search.ts";
+
+export { attachmentSrc } from "./attachment-src.ts";
 
 /** Minimal actor-ish shape shared by Actor, PostAuthor, DMContact, etc. */
 export type ActorLike = {
@@ -245,26 +246,6 @@ export function stripHtml(value: string): string {
   const template = document.createElement("template");
   template.innerHTML = value;
   return template.content.textContent || "";
-}
-
-export function attachmentSrc(
-  attachment: { url?: string; r2_key?: string },
-  origin?: string | null,
-): string | undefined {
-  const direct = attachment.url;
-  if (direct) {
-    if (/^https?:\/\//i.test(direct)) return direct;
-    // A federated attachment url is untrusted and flows into <a href>/<img
-    // src> sinks. Only http(s) is a valid absolute media URL; any other
-    // explicit scheme (javascript:, data:, …) must never reach a link, so
-    // treat only scheme-less values as server-relative paths and reject the
-    // rest instead of handing the raw scheme to the sink.
-    if (/^[a-z][a-z0-9+.-]*:/i.test(direct)) return undefined;
-    return origin ? serverUrl(origin, direct) : direct;
-  }
-  const key = attachment.r2_key?.replace(/^uploads\//, "");
-  if (!key || !origin) return undefined;
-  return serverUrl(origin, `/media/${key}`);
 }
 
 /**

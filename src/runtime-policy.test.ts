@@ -86,6 +86,12 @@ describe("Yurumeet runtime document policy", () => {
         "application/rss+xml",
       ],
       ["https://meet.example.test/%68osted/sub/app/evil.xml", "text/xml"],
+      ["https://meet.example.test/%68osted/sub/app/evil.xml%ZZ", "text/xml"],
+      [
+        "https://meet.example.test/%68osted%2Fsub/app/evil.xml%ZZ",
+        "application/xml",
+      ],
+      ["https://meet.example.test/hosted/sub/app/%ZZ", "text/xml"],
       ["https://meet.example.test//HOSTED/sub/app/evil.xml", "application/xml"],
       [
         "https://meet.example.test/hosted/sub/app/fallback.html",

@@ -56,7 +56,13 @@ function normalizedPathCandidates(request?: Request): string[] {
     const decoded = decodeURIComponent(pathname);
     if (decoded !== pathname) candidates.push(decoded);
   } catch {
-    // Keep the raw pathname when percent-encoding is malformed.
+    // A malformed escape must not hide valid ASCII escapes in another
+    // segment: the router may still resolve an encoded /hosted prefix.
+    const partiallyDecoded = pathname.replace(
+      /%([0-7][0-9a-f])/giu,
+      (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    if (partiallyDecoded !== pathname) candidates.push(partiallyDecoded);
   }
   return candidates.map((candidate) =>
     candidate.replace(/\/{2,}/gu, "/").toLowerCase(),
