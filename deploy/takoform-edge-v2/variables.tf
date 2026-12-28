@@ -51,7 +51,7 @@ variable "worker_manifest_url" {
 variable "worker_manifest_sha256" {
   description = "Lowercase 64-hex SHA-256 digest of the Worker/2.0.0 code manifest JSON bytes."
   type        = string
-  default     = "3f678c29812c3da8727fd4046185c280c934006b649b6888fdd09e3abdccba40"
+  default     = "47f95616e4e57e55309bd571a146fc7e5ebcf87aceb36efd5d5617065aa2fd85"
   nullable    = false
 
   validation {
