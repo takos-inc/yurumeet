@@ -1220,4 +1220,82 @@ describe("embedded asset lookup", () => {
     expect(response.status).toBe(405);
     expect(response.headers.get("allow")).toBe("GET, HEAD");
   });
+
+  test("enforces opaque-origin sandbox CSP on /hosted/* XML responses through the Worker entry", async () => {
+    const { fetch } = await loadWorker();
+    const storedXml = new Map<
+      string,
+      { body: Uint8Array; contentType: string; etag: string }
+    >([
+      [
+        "hosted/sub1/app1/evil.xml",
+        {
+          body: new TextEncoder().encode("<root/>"),
+          contentType: "application/xml",
+          etag: "deadbeef",
+        },
+      ],
+      [
+        "hosted/sub1/app1/index.html",
+        {
+          body: new TextEncoder().encode("<!doctype html><html></html>"),
+          contentType: "text/html; charset=utf-8",
+          etag: "cafebabe",
+        },
+      ],
+    ]);
+    const mediaBucket = {
+      get: async (key: string) => {
+        const entry = storedXml.get(key);
+        if (!entry) return null;
+        return {
+          key,
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(entry.body);
+              controller.close();
+            },
+          }),
+          httpMetadata: { contentType: entry.contentType },
+          etag: entry.etag,
+          httpEtag: `"${entry.etag}"`,
+          size: entry.body.byteLength,
+        };
+      },
+      head: async () => null,
+      put: async () => ({}),
+      delete: async () => undefined,
+      list: async () => ({ objects: [], truncated: false }),
+      createMultipartUpload: async () => ({}),
+      resumeMultipartUpload: () => ({}),
+    };
+
+    const xmlRes = await fetch(
+      new Request(`${origin}/hosted/sub1/app1/evil.xml`),
+      { ...env(), MEDIA: mediaBucket },
+      {},
+    );
+    expect(xmlRes.status).toBe(200);
+    const xmlCsp = xmlRes.headers.get("content-security-policy") ?? "";
+    expect(xmlCsp).toContain("sandbox");
+    expect(xmlCsp).not.toContain("allow-same-origin");
+    expect(xmlCsp).not.toContain("allow-scripts");
+    expect(xmlCsp).toContain("default-src 'none'");
+    expect(xmlRes.headers.get("permissions-policy")).not.toContain(
+      "camera=(self)",
+    );
+
+    const htmlRes = await fetch(
+      new Request(`${origin}/hosted/sub1/app1/index.html`),
+      { ...env(), MEDIA: mediaBucket },
+      {},
+    );
+    expect(htmlRes.status).toBe(200);
+    const htmlCsp = htmlRes.headers.get("content-security-policy") ?? "";
+    expect(htmlCsp).toContain("sandbox allow-scripts allow-downloads");
+    expect(htmlCsp).not.toContain("allow-same-origin");
+    expect(htmlRes.headers.get("permissions-policy")).not.toContain(
+      "camera=(self)",
+    );
+  });
 });

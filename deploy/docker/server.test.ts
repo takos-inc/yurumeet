@@ -1,4 +1,6 @@
+import { Database as BunSqliteDatabase } from "bun:sqlite";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -33,6 +35,7 @@ async function makeTempDir(prefix: string, root = tmpdir()): Promise<string> {
   return dir;
 }
 
+let sharedDbPath: string | null = null;
 let sharedDbPromise: Promise<Env["DB_INSTANCE"]> | null = null;
 function getSharedMigratedDb(): Promise<Env["DB_INSTANCE"]> {
   if (!sharedDbPromise) {
@@ -41,6 +44,7 @@ function getSharedMigratedDb(): Promise<Env["DB_INSTANCE"]> {
       const dir = await mkdtemp(path.join(root, "yurumeet-shared-db-"));
       suiteTempDirs.push(dir);
       const dbPath = path.join(dir, "shared.db");
+      sharedDbPath = dbPath;
       const migrationsDir = path.resolve(
         import.meta.dir,
         "../../node_modules/@takosjp/yurucommu-core/migrations",
@@ -419,6 +423,347 @@ describe("Yurumeet Docker app policy, identity, and migrations", () => {
     } finally {
       console.warn = originalWarn;
     }
+  });
+
+  test("enforces opaque-origin CSP sandbox on /hosted/* XML responses and private caching on credentialed /media/* chat attachments", async () => {
+    const root = await makeTempDir(
+      "yurumeet-sec-policy-",
+      bindingTestScratchRoot(),
+    );
+    const distDir = path.join(root, "dist");
+    const storageDir = path.join(root, "storage");
+    await mkdir(distDir, { recursive: true });
+    await writeFile(
+      path.join(distDir, "index.html"),
+      "<!doctype html><html><body>yurumeet</body></html>",
+    );
+    const dbInstance = await getSharedMigratedDb();
+    const dbPath = sharedDbPath!;
+
+    const origin = "https://meet.example.test";
+    const media = await createSafeLocalStorage(storageDir);
+    const xmlPayload =
+      '<html xmlns="http://www.w3.org/1999/xhtml"><script src="evil.js"></script></html>';
+    await media.put("hosted/attacker-sub/demo/xss.xml", xmlPayload, {
+      contentType: "application/xml",
+    });
+    await media.put("hosted/attacker-sub/demo/xss-text.xml", xmlPayload, {
+      contentType: "text/xml; charset=utf-8",
+    });
+    await media.put(
+      "hosted/attacker-sub/demo/worker.js",
+      "self.postMessage(1);",
+      {
+        contentType: "application/javascript; charset=utf-8",
+      },
+    );
+    await media.put(
+      "hosted/attacker-sub/demo/index.html",
+      "<!doctype html><html><body>hosted</body></html>",
+      { contentType: "text/html; charset=utf-8" },
+    );
+
+    const privateMediaId = "a".repeat(64);
+    const publicMediaId = "b".repeat(64);
+    const privateR2Key = `uploads/${privateMediaId}.png`;
+    const publicR2Key = `uploads/${publicMediaId}.png`;
+    const privateMediaUrl = `/media/${privateMediaId}.png`;
+    const publicMediaUrl = `/media/${publicMediaId}.png`;
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mMQCDjxHwADxAIopPp9tgAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    await media.put(privateR2Key, pngBytes.buffer, {
+      contentType: "image/png",
+    });
+    await media.put(publicR2Key, pngBytes.buffer, {
+      contentType: "image/png",
+    });
+
+    const memberA = `${origin}/ap/users/sec-alice`;
+    const memberB = `${origin}/ap/users/sec-bob`;
+    const communityApId = `${origin}/ap/groups/sec-secret-room`;
+    const privateNoteApId = `${origin}/ap/objects/sec-private-chat-note`;
+    const publicNoteApId = `${origin}/ap/objects/sec-public-note`;
+    const rawMemberBSession = "member-b-raw-session-token";
+    const hashedMemberBSession = `sha256:${createHash("sha256")
+      .update(`${VALID_SALT}:${rawMemberBSession}`)
+      .digest("hex")}`;
+
+    const seedDb = new BunSqliteDatabase(dbPath);
+    try {
+      for (const [apId, username, role] of [
+        [memberA, "sec-alice", "owner"],
+        [memberB, "sec-bob", "member"],
+      ] as const) {
+        seedDb
+          .prepare(
+            `INSERT INTO actors (
+              ap_id, preferred_username, inbox, outbox, followers_url, following_url,
+              public_key_pem, private_key_pem, role
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pub', 'priv', ?)`,
+          )
+          .run(
+            apId,
+            username,
+            `${apId}/inbox`,
+            `${apId}/outbox`,
+            `${apId}/followers`,
+            `${apId}/following`,
+            role,
+          );
+      }
+
+      seedDb
+        .prepare(
+          `INSERT INTO sessions (id, member_id, access_token, expires_at)
+           VALUES (?, ?, ?, '2999-01-01T00:00:00.000Z')`,
+        )
+        .run(hashedMemberBSession, memberB, hashedMemberBSession);
+
+      seedDb
+        .prepare(
+          `INSERT INTO communities (
+            ap_id, preferred_username, name, summary, visibility,
+            inbox, outbox, followers_url, created_by, public_key_pem, private_key_pem
+          ) VALUES (?, 'sec-secret-room', 'Secret Room', '', 'private', ?, ?, ?, ?, 'pub', 'priv')`,
+        )
+        .run(
+          communityApId,
+          `${communityApId}/inbox`,
+          `${communityApId}/outbox`,
+          `${communityApId}/followers`,
+          memberA,
+        );
+
+      for (const actorApId of [memberA, memberB]) {
+        seedDb
+          .prepare(
+            `INSERT INTO community_members (community_ap_id, actor_ap_id, role)
+             VALUES (?, ?, 'member')`,
+          )
+          .run(communityApId, actorApId);
+      }
+
+      seedDb
+        .prepare(
+          `INSERT INTO media_uploads (id, r2_key, uploader_ap_id, content_type, size)
+           VALUES (?, ?, ?, 'image/png', ?)`,
+        )
+        .run(privateMediaId, privateR2Key, memberA, pngBytes.byteLength);
+      seedDb
+        .prepare(
+          `INSERT INTO media_uploads (id, r2_key, uploader_ap_id, content_type, size)
+           VALUES (?, ?, ?, 'image/png', ?)`,
+        )
+        .run(publicMediaId, publicR2Key, memberA, pngBytes.byteLength);
+
+      // Private-community chat message: visibility='unlisted', community_ap_id=NULL,
+      // community scope stored in audience_json.
+      seedDb
+        .prepare(
+          `INSERT INTO objects (
+            ap_id, type, attributed_to, content, attachments_json,
+            to_json, cc_json, audience_json, visibility, community_ap_id, is_local
+          ) VALUES (?, 'Note', ?, 'secret chat pic', ?, ?, '[]', ?, 'unlisted', NULL, 1)`,
+        )
+        .run(
+          privateNoteApId,
+          memberA,
+          JSON.stringify([{ url: privateMediaUrl, r2_key: privateR2Key }]),
+          JSON.stringify([communityApId]),
+          JSON.stringify([communityApId]),
+        );
+
+      seedDb
+        .prepare(
+          `INSERT INTO objects (
+            ap_id, type, attributed_to, content, attachments_json,
+            to_json, cc_json, audience_json, visibility, community_ap_id, is_local
+          ) VALUES (?, 'Note', ?, 'public pic', ?, '["https://www.w3.org/ns/activitystreams#Public"]', '[]', '[]', 'public', NULL, 1)`,
+        )
+        .run(
+          publicNoteApId,
+          memberA,
+          JSON.stringify([{ url: publicMediaUrl, r2_key: publicR2Key }]),
+        );
+    } finally {
+      seedDb.close();
+    }
+
+    const app = createYurumeetDockerApp();
+    const env = {
+      DB_INSTANCE: dbInstance,
+      MEDIA: media,
+      KV: createMemoryKvStore(),
+      ASSETS: createSafeStaticAssets(distDir),
+      APP_URL: origin,
+      ENCRYPTION_KEY: VALID_HEX_64,
+      YURUCOMMU_SESSION_HASH_SALT: VALID_SALT,
+      AUTH_PASSWORD_HASH: "bootstrap-secret-value",
+    } as Env;
+    const ctx: DockerExecutionContext = {
+      waitUntil() {},
+      passThroughOnException() {},
+      props: {},
+    };
+
+    try {
+      // 1. Hosted XML files must receive an opaque-origin sandbox CSP (no allow-same-origin).
+      for (const hostedPath of [
+        "/hosted/attacker-sub/demo/xss.xml",
+        "/hosted/attacker-sub/demo/xss-text.xml",
+      ]) {
+        const res = await app.fetch(
+          new Request(`${origin}${hostedPath}`),
+          env,
+          ctx,
+        );
+        expect(res.status, hostedPath).toBe(200);
+        const csp = res.headers.get("content-security-policy") ?? "";
+        expect(csp, hostedPath).toContain("sandbox");
+        expect(csp, hostedPath).not.toContain("allow-same-origin");
+        expect(csp, hostedPath).not.toContain("allow-scripts");
+        expect(csp, hostedPath).toContain("default-src 'none'");
+        expect(res.headers.get("permissions-policy"), hostedPath).not.toContain(
+          "camera=(self)",
+        );
+        expect(res.headers.get("x-content-type-options"), hostedPath).toBe(
+          "nosniff",
+        );
+        expect(res.headers.get("x-frame-options"), hostedPath).toBe("DENY");
+        expect(res.headers.get("referrer-policy"), hostedPath).toBe(
+          "no-referrer",
+        );
+      }
+
+      // Hosted JS workers and HTML pages stay sandboxed to opaque origins without camera=(self).
+      const hostedWorkerRes = await app.fetch(
+        new Request(`${origin}/hosted/attacker-sub/demo/worker.js`),
+        env,
+        ctx,
+      );
+      expect(hostedWorkerRes.status).toBe(200);
+      const workerCsp =
+        hostedWorkerRes.headers.get("content-security-policy") ?? "";
+      expect(workerCsp).toContain("sandbox allow-scripts allow-downloads");
+      expect(workerCsp).not.toContain("allow-same-origin");
+
+      const hostedHtmlRes = await app.fetch(
+        new Request(`${origin}/hosted/attacker-sub/demo/index.html`),
+        env,
+        ctx,
+      );
+      expect(hostedHtmlRes.status).toBe(200);
+      const hostedHtmlCsp =
+        hostedHtmlRes.headers.get("content-security-policy") ?? "";
+      expect(hostedHtmlCsp).toContain("sandbox allow-scripts allow-downloads");
+      expect(hostedHtmlCsp).not.toContain("allow-same-origin");
+      expect(hostedHtmlRes.headers.get("permissions-policy")).not.toContain(
+        "camera=(self)",
+      );
+
+      // 2. Non-uploader private-community member fetching chat media must get private, no-store + Vary.
+      for (const mediaPath of [privateMediaUrl, `/api${privateMediaUrl}`]) {
+        const memberRes = await app.fetch(
+          new Request(`${origin}${mediaPath}`, {
+            headers: { cookie: `session=${rawMemberBSession}` },
+          }),
+          env,
+          ctx,
+        );
+        expect(memberRes.status, mediaPath).toBe(200);
+        expect(memberRes.headers.get("cache-control"), mediaPath).toBe(
+          "private, no-store",
+        );
+        expect(memberRes.headers.get("vary"), mediaPath).toBe(
+          "Cookie, Authorization",
+        );
+
+        const etag = memberRes.headers.get("etag");
+        expect(etag).toBeTruthy();
+        const notModifiedRes = await app.fetch(
+          new Request(`${origin}${mediaPath}`, {
+            headers: {
+              cookie: `session=${rawMemberBSession}`,
+              "if-none-match": etag!,
+            },
+          }),
+          env,
+          ctx,
+        );
+        expect(notModifiedRes.status, `${mediaPath} 304`).toBe(304);
+        expect(
+          notModifiedRes.headers.get("cache-control"),
+          `${mediaPath} 304`,
+        ).toBe("private, no-store");
+        expect(notModifiedRes.headers.get("vary"), `${mediaPath} 304`).toBe(
+          "Cookie, Authorization",
+        );
+      }
+
+      // Positive control: unauthenticated access to private-community chat media stays 403 no-store.
+      const anonPrivateRes = await app.fetch(
+        new Request(`${origin}${privateMediaUrl}`),
+        env,
+        ctx,
+      );
+      expect(anonPrivateRes.status).toBe(403);
+      expect(anonPrivateRes.headers.get("cache-control")).toBe("no-store");
+
+      // Positive control: unauthenticated access to public post media remains publicly cacheable with Vary.
+      const anonPublicRes = await app.fetch(
+        new Request(`${origin}${publicMediaUrl}`),
+        env,
+        ctx,
+      );
+      expect(anonPublicRes.status).toBe(200);
+      expect(anonPublicRes.headers.get("cache-control")).toMatch(/^public,/);
+      expect(anonPublicRes.headers.get("vary")).toBe("Cookie, Authorization");
+    } finally {
+      const cleanupDb = new BunSqliteDatabase(dbPath);
+      try {
+        cleanupDb
+          .prepare("DELETE FROM objects WHERE ap_id IN (?, ?)")
+          .run(privateNoteApId, publicNoteApId);
+        cleanupDb
+          .prepare("DELETE FROM media_uploads WHERE id IN (?, ?)")
+          .run(privateMediaId, publicMediaId);
+        cleanupDb
+          .prepare("DELETE FROM community_members WHERE community_ap_id = ?")
+          .run(communityApId);
+        cleanupDb
+          .prepare("DELETE FROM communities WHERE ap_id = ?")
+          .run(communityApId);
+        cleanupDb
+          .prepare("DELETE FROM sessions WHERE id = ?")
+          .run(hashedMemberBSession);
+        cleanupDb
+          .prepare("DELETE FROM actors WHERE ap_id IN (?, ?)")
+          .run(memberA, memberB);
+      } finally {
+        cleanupDb.close();
+      }
+    }
+  });
+
+  test("createMemoryKvStore expires entries and sweeps stale keys on write", async () => {
+    const kv = createMemoryKvStore();
+    const pastEpoch = Math.floor(Date.now() / 1000) - 5;
+    await kv.put("expired-key", "gone", { expiration: pastEpoch });
+    await kv.put("live-key", "here", { expirationTtl: 300 });
+    expect(await kv.get("expired-key")).toBeNull();
+    expect(await kv.get("live-key")).toBe("here");
+
+    for (let i = 0; i < 1030; i += 1) {
+      await kv.put(`stale-${i}`, "v", { expiration: pastEpoch });
+    }
+    await kv.put("trigger-sweep", "ok", { expirationTtl: 300 });
+    const listed = await kv.list();
+    expect(listed.keys.map((entry) => entry.name)).toEqual([
+      "live-key",
+      "trigger-sweep",
+    ]);
   });
 
   test("subprocess refuses to start without required secrets and auth", async () => {
