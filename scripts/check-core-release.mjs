@@ -89,7 +89,7 @@ export function lockedPackageVersion(lockText, packageName) {
   )?.[1];
 }
 
-export function evaluateCoreRelease(input) {
+export function corePackageBlockers(input) {
   const minimum = parseSemver(input.minimumVersion ?? MINIMUM_PRODUCT_RELEASE);
   if (!minimum) throw new Error("minimumVersion must be SemVer");
   const blockers = [];
@@ -125,8 +125,23 @@ export function evaluateCoreRelease(input) {
     } else if (compareSemver(installedVersion, minimum) < 0) {
       blockers.push(`${packageName}.installed_too_old`);
     }
+    if (lockedVersion && installedVersion && locked !== installed) {
+      blockers.push(`${packageName}.installed_lock_mismatch`);
+    }
   }
 
+  const [core, api] = PACKAGE_NAMES.map((name) =>
+    lockedPackageVersion(input.lockText, name),
+  );
+  if (core && api && core !== api) blockers.push("core_api.release_mismatch");
+  if (core && api && core === api && !/^\d+\.\d+\.\d+$/u.test(core))
+    blockers.push("core_api.stable_release_required");
+
+  return blockers;
+}
+
+export function evaluateCoreRelease(input) {
+  const blockers = corePackageBlockers(input);
   if (!input.hasNotificationMigration) {
     blockers.push("migration.0019_missing");
   }

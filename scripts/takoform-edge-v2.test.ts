@@ -8,7 +8,6 @@ import { join } from "node:path";
 import {
   assertPublicHttpsArtifactUrl,
   EDGE_V2_ARTIFACT_FORM_URLS,
-  EDGE_V2_DEFAULT_ARTIFACT_BASE_URL,
   EDGE_V2_WORKER_ENTRYPOINT,
   edgeV2Migrations,
   prepareTakoformEdgeV2Publication,
@@ -23,14 +22,30 @@ const edgeArtifactDir = new URL(
   import.meta.url,
 );
 
+const publishedWorker = JSON.parse(
+  await readFile(new URL("worker-manifest.json", edgeArtifactDir), "utf8"),
+);
+const payloadUrl = new URL(publishedWorker.files[0].url);
+const payloadBase = new URL(".", payloadUrl).href;
+
+test("rejects a branch name before producing a release manifest", async () => {
+  const root = await mkdtemp(join(tmpdir(), "edge-v2-branch-"));
+  try {
+    await expect(
+      prepareTakoformEdgeV2Publication(
+        join(root, "output"),
+        "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/",
+      ),
+    ).rejects.toThrow("immutable commit");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("rejects non-public or redirect-unsafe artifact URLs per Edge 2.0.0 rules", () => {
   expect(
-    assertPublicHttpsArtifactUrl(
-      "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/worker-manifest.json",
-    ).href,
-  ).toBe(
-    "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/worker-manifest.json",
-  );
+    assertPublicHttpsArtifactUrl(`${payloadBase}worker-manifest.json`).href,
+  ).toBe(`${payloadBase}worker-manifest.json`);
 
   for (const invalid of [
     "http://yurumeet.com/worker-manifest.json",
@@ -65,7 +80,7 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
     );
     const result = await prepareTakoformEdgeV2Publication(
       output,
-      EDGE_V2_DEFAULT_ARTIFACT_BASE_URL,
+      payloadBase,
       new URL(`file://${workerFixture}`),
       schemaPath,
     );
@@ -102,7 +117,7 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
     expect(workerManifest.files).toEqual([
       {
         path: EDGE_V2_WORKER_ENTRYPOINT,
-        url: `${EDGE_V2_DEFAULT_ARTIFACT_BASE_URL}${EDGE_V2_WORKER_ENTRYPOINT}`,
+        url: `${payloadBase}${EDGE_V2_WORKER_ENTRYPOINT}`,
         sha256: createHash("sha256")
           .update(await readFile(workerFixture))
           .digest("hex"),
@@ -137,6 +152,24 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
   }
 });
 
+function checkGitBytes(commit: string, file: string, bytes: Buffer) {
+  expect(commit).toMatch(/^[0-9a-f]{40}$/u);
+  const git = spawnSync(
+    "git",
+    ["show", `${commit}:deploy/takoform-edge-v2/artifacts/${file}`],
+    {
+      cwd: new URL("../", import.meta.url),
+      timeout: 10_000,
+      maxBuffer: 17 * 1024 * 1024,
+    },
+  );
+  expect(git.error).toBeUndefined();
+  expect(git.status, `missing Git object for ${file} at ${commit}`).toBe(0);
+  expect(git.stdout.equals(bytes), `payload differs from Git for ${file}`).toBe(
+    true,
+  );
+}
+
 test("checked-in Edge v2 descriptors pin every payload byte to one immutable commit", async () => {
   const workerBytes = await readFile(
     new URL("worker-manifest.json", edgeArtifactDir),
@@ -154,13 +187,18 @@ test("checked-in Edge v2 descriptors pin every payload byte to one immutable com
   const commitPins = new Set<string>();
 
   for (const file of allFiles) {
-    expect(file.url.startsWith(EDGE_V2_DEFAULT_ARTIFACT_BASE_URL)).toBe(true);
+    expect(file.url).toBe(payloadBase + file.path);
+    expect(new URL(file.url).origin).toBe("https://raw.githubusercontent.com");
     const commit = new URL(file.url).pathname.match(
       /^\/takos-inc\/yurumeet\/([a-f0-9]{40})\/deploy\/takoform-edge-v2\/artifacts\//u,
     )?.[1];
     expect(commit).toBeDefined();
     commitPins.add(commit!);
+    expect(file.path).toMatch(
+      /^(?:takos-worker[.]js|migrations\/[0-9]{4}_[a-z0-9_-]+[.]sql)$/u,
+    );
     const payload = await readFile(new URL(file.path, edgeArtifactDir));
+    checkGitBytes(commit!, file.path, payload);
     expect(createHash("sha256").update(payload).digest("hex")).toBe(
       file.sha256,
     );
@@ -171,18 +209,32 @@ test("checked-in Edge v2 descriptors pin every payload byte to one immutable com
     new URL("../deploy/takoform-edge-v2/variables.tf", import.meta.url),
     "utf8",
   );
-  expect(variablesTf).toContain(
-    'default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/79a0e7b9cc1c4c7fad391057e8af1c858d5d7220/deploy/takoform-edge-v2/artifacts/worker-manifest.json"',
+  const fromModule = (name: string) => {
+    const blocks = variablesTf.split(`variable "${name}" {`);
+    expect(blocks).toHaveLength(2);
+    const variable = blocks[1]!.split(/^\}/mu)[0]!;
+    const values = [...variable.matchAll(/^\s*default\s*=\s*"([^"]+)"\s*$/gmu)];
+    expect(values).toHaveLength(1);
+    return values[0]![1]!;
+  };
+  const source = fromModule("worker_manifest_url").match(
+    /^https:\/\/raw\.githubusercontent\.com\/takos-inc\/yurumeet\/([a-f0-9]{40})\/deploy\/takoform-edge-v2\/artifacts\/worker-manifest\.json$/u,
   );
-  expect(variablesTf).toContain(
-    'default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/79a0e7b9cc1c4c7fad391057e8af1c858d5d7220/deploy/takoform-edge-v2/artifacts/schema-manifest.json"',
-  );
-  expect(variablesTf).toContain(
-    createHash("sha256").update(workerBytes).digest("hex"),
-  );
-  expect(variablesTf).toContain(
-    createHash("sha256").update(schemaBytes).digest("hex"),
-  );
+  expect(source).not.toBeNull();
+  const descriptor = source![1]!;
+  for (const [kind, bytes] of [
+    ["worker", workerBytes],
+    ["schema", schemaBytes],
+  ] as const) {
+    const file = `${kind}-manifest.json`;
+    expect(fromModule(`${kind}_manifest_url`)).toBe(
+      `https://raw.githubusercontent.com/takos-inc/yurumeet/${descriptor}/deploy/takoform-edge-v2/artifacts/${file}`,
+    );
+    expect(fromModule(`${kind}_manifest_sha256`)).toBe(
+      createHash("sha256").update(bytes).digest("hex"),
+    );
+    checkGitBytes(descriptor, file, bytes);
+  }
 });
 
 test("rejects worker bundles with BOM or proprietary cloudflare:* imports", async () => {
@@ -199,7 +251,7 @@ test("rejects worker bundles with BOM or proprietary cloudflare:* imports", asyn
     await expect(
       prepareTakoformEdgeV2Publication(
         join(scratch, "out-bom"),
-        EDGE_V2_DEFAULT_ARTIFACT_BASE_URL,
+        payloadBase,
         new URL(`file://${bomWorker}`),
         schemaPath,
       ),
@@ -214,7 +266,7 @@ test("rejects worker bundles with BOM or proprietary cloudflare:* imports", asyn
     await expect(
       prepareTakoformEdgeV2Publication(
         join(scratch, "out-cf"),
-        EDGE_V2_DEFAULT_ARTIFACT_BASE_URL,
+        payloadBase,
         new URL(`file://${cfImportWorker}`),
         schemaPath,
       ),

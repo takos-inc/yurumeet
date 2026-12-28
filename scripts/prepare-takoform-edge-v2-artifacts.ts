@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
+import { readCheckedSchemaBundle } from "./generate-schema-bundle.ts";
 import { main as buildTakosWorker } from "./build-takos-worker.ts";
 import { SCHEMA_BUNDLE_RELATIVE_PATH } from "./prepare-takoform-v1-source.ts";
 
@@ -45,9 +46,6 @@ export const EDGE_V2_ARTIFACT_FORM_URLS = {
   worker: "https://edge.forms.takoform.com/forms/Worker/2.0.0/",
   schema: "https://edge.forms.takoform.com/forms/SQLiteMigration/2.0.0/",
 } as const;
-
-export const EDGE_V2_DEFAULT_ARTIFACT_BASE_URL =
-  "https://raw.githubusercontent.com/takos-inc/yurumeet/9eb3a2a502b564c11f6b7fd5575c43ff4aa4af25/deploy/takoform-edge-v2/artifacts/";
 
 const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
@@ -121,7 +119,14 @@ export function assertPublicHttpsArtifactUrl(value: string): URL {
 
 function artifactRoot(baseUrl: string): URL {
   const normalized = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
-  return assertPublicHttpsArtifactUrl(normalized);
+  const base = assertPublicHttpsArtifactUrl(normalized);
+  if (
+    base.hostname === "raw.githubusercontent.com" &&
+    !/^\/[^/]+\/[^/]+\/[0-9a-f]{40}\//u.test(base.pathname)
+  ) {
+    throw new Error("GitHub artifact URLs must use an immutable commit");
+  }
+  return base;
 }
 
 function assertPortableWorkerBundle(source: string): void {
@@ -176,7 +181,9 @@ export async function prepareTakoformEdgeV2Publication(
   assertPortableWorkerBundle(workerSource);
 
   const migrations = edgeV2Migrations(
-    JSON.parse(await readFile(schema, "utf8")),
+    schema.href === SCHEMA_PATH.href
+      ? await readCheckedSchemaBundle()
+      : JSON.parse(await readFile(schema, "utf8")),
   );
   if (migrations.length === 0 || migrations.length > MAX_FILE_COUNT) {
     throw new Error(

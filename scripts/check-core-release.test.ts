@@ -98,6 +98,55 @@ describe("registry core/API product release gate", () => {
     );
   });
 
+  test("requires one Core/API release and matching installed versions", () => {
+    const current = {
+      "@takosjp/yurucommu-api": "4.3.0",
+      "@takosjp/yurucommu-core": "4.3.0",
+    };
+    const updatedApi = { ...current, "@takosjp/yurucommu-api": "4.3.1" };
+    const input = {
+      packageJson: {
+        dependencies: {
+          "@takosjp/yurucommu-api": "^4.3.0",
+          "@takosjp/yurucommu-core": "^4.3.0",
+        },
+      },
+      lockText: readyLock,
+      installedVersions: updatedApi,
+      hasNotificationMigration: true,
+      apiExports,
+      coreExports,
+    };
+    expect(evaluateCoreRelease(input).blockers).toContain(
+      "@takosjp/yurucommu-api.installed_lock_mismatch",
+    );
+    const preview = "4.3.1-rc.1";
+    expect(
+      evaluateCoreRelease({
+        ...input,
+        lockText: readyLock.replaceAll("4.3.0", preview),
+        installedVersions: {
+          "@takosjp/yurucommu-api": preview,
+          "@takosjp/yurucommu-core": preview,
+        },
+      }).blockers,
+    ).toContain("core_api.stable_release_required");
+    const mixed = readyLock.replace("api@4.3.0", "api@4.3.1");
+    expect(
+      evaluateCoreRelease({ ...input, lockText: mixed }).blockers,
+    ).toContain("core_api.release_mismatch");
+    expect(
+      evaluateCoreRelease({
+        ...input,
+        installedVersions: {
+          ...updatedApi,
+          "@takosjp/yurucommu-core": "4.3.1",
+        },
+        lockText: readyLock.replaceAll("4.3.0", "4.3.1"),
+      }),
+    ).toEqual({ ok: true, blockers: [] });
+  });
+
   test("accepts independently locked registry packages at the required release", () => {
     const result = evaluateCoreRelease({
       packageJson: {

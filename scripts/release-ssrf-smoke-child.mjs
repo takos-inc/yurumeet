@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { corePackageBlockers } from "./check-core-release.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { nativeSmokeStorage } from "./binding-test-scratch.ts";
@@ -305,7 +306,7 @@ async function schemaPreflight(bytes, rawConfig) {
   assert.deepEqual(
     schema.entries.map((entry) => entry.name),
     sourceNames,
-    "migration bundle entries differ from installed Core 4.3.0",
+    "migration bundle entries differ from installed Core",
   );
   for (const entry of schema.entries) {
     assert.deepEqual(
@@ -715,9 +716,10 @@ try {
 
   const schemaBytes = await readFile(schemaPath);
   const schema = await schemaPreflight(schemaBytes, rawConfig);
-  const packageVersion = JSON.parse(
+  const packageJson = JSON.parse(
     await readFile(resolve(root, "package.json"), "utf8"),
-  ).version;
+  );
+  const packageVersion = packageJson.version;
   const coreVersion = JSON.parse(
     await readFile(
       resolve(root, "node_modules/@takosjp/yurucommu-core/package.json"),
@@ -730,8 +732,19 @@ try {
       "utf8",
     ),
   ).version;
-  assert.equal(coreVersion, "4.3.0", "unexpected installed published Core");
-  assert.equal(apiVersion, "4.3.0", "unexpected installed published API");
+  const lockText = await readFile(resolve(root, "bun.lock"), "utf8");
+  assert.deepEqual(
+    corePackageBlockers({
+      packageJson,
+      lockText,
+      installedVersions: {
+        "@takosjp/yurucommu-core": coreVersion,
+        "@takosjp/yurucommu-api": apiVersion,
+      },
+    }),
+    [],
+    "unexpected Core/API package pair",
+  );
   const artifactHash = sha256(await readFile(artifact));
   const storage = await nativeSmokeStorage("yurumeet-native-ssrf-");
   tempRoot = storage.rootPath;

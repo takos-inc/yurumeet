@@ -34,6 +34,11 @@ const PINS = JSON.parse(
     "utf8",
   ),
 );
+const totalMigrations = PINS.candidateCore.migrationCount;
+const pendingMigrations = totalMigrations - 19;
+const issuerBinding = PINS.candidateCore.migrations.some(
+  (entry) => entry.name === "0042_takosumi_oidc_issuer.sql",
+);
 const ORIGIN = "https://historical-update.yurumeet.invalid";
 const WORKER_NAME = "yurumeet-historical-update";
 const DB_ID = "00000000-0000-0000-0000-000000000000";
@@ -1422,8 +1427,9 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         );
         const result = await migrate(db, verified.migrationsDir, runner);
         need(
-          result.skipped.length === 19 && result.applied.length === 21,
-          "runner-19-skipped-21-applied",
+          result.skipped.length === 19 &&
+            result.applied.length === pendingMigrations,
+          "runner-skipped-old-and-applied-complete-suffix",
         );
         const expected = readdirSync(verified.migrationsDir)
           .filter((name) => name.endsWith(".sql"))
@@ -1431,7 +1437,7 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         need(
           JSON.stringify(await canonicalLedger(db)) ===
             JSON.stringify(expected),
-          "complete-ordered-40-ledger",
+          "complete-ordered-ledger",
         );
         need(
           JSON.stringify(
@@ -1464,6 +1470,52 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
       migratedClosed,
     );
     verifyHistoricalInputs(input);
+    if (issuer && issuerBinding) {
+      // This is an adversarial, independent clone. A different bound issuer
+      // must not gain access to the owner created by the published Worker.
+      const mismatchClone = cloneClosedStores(
+        update.paths,
+        join(root, "candidate-issuer-mismatch"),
+        migratedClosed,
+      );
+      await withRuntime(
+        input.candidateWorkerPath,
+        mismatchClone.paths,
+        ids,
+        config,
+        outbound,
+        async (h) => {
+          const wrongIssuer = "https://other-issuer.yurumeet.invalid";
+          const inserted = await h.db
+            .prepare(
+              "INSERT INTO takosumi_oidc_issuer(slot, issuer) VALUES (1, ?) ON CONFLICT(slot) DO NOTHING",
+            )
+            .bind(wrongIssuer)
+            .run();
+          need(
+            inserted.success === true,
+            "candidate-mismatched-issuer-fixture",
+          );
+          await rejectOidcCallback(
+            h,
+            issuer,
+            {},
+            "oidc_issuer_unavailable",
+            "candidate-mismatched-issuer",
+          );
+          const bound = await rows(
+            h.db,
+            "SELECT issuer FROM takosumi_oidc_issuer WHERE slot = 1",
+          );
+          need(
+            bound.length === 1 && bound[0].issuer === wrongIssuer,
+            "candidate-mismatched-issuer-unchanged",
+          );
+        },
+        OIDC_SESSION_SALT,
+        issuer,
+      );
+    }
     await withRuntime(
       input.candidateWorkerPath,
       candidateClone.paths,
@@ -1507,6 +1559,50 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
             ) === JSON.stringify(fixture.oidcSession),
             "candidate-old-cookie-read-no-write",
           );
+          if (issuerBinding) {
+            const priorIssuer = issuer.bindings.OIDC_ISSUER_URL;
+            need(
+              issuer.evidence().logins === 1 &&
+                typeof priorIssuer === "string" &&
+                priorIssuer.startsWith("https://"),
+              "verified-old-deployment-issuer-evidence",
+            );
+            need(
+              (
+                await rows(
+                  h.db,
+                  "SELECT issuer FROM takosumi_oidc_issuer WHERE slot = 1",
+                )
+              ).length === 0,
+              "candidate-unbound-old-owner",
+            );
+            await rejectOidcCallback(
+              h,
+              issuer,
+              {},
+              "oidc_issuer_unavailable",
+              "candidate-unbound-old-owner",
+            );
+            const inserted = await h.db
+              .prepare(
+                "INSERT INTO takosumi_oidc_issuer(slot, issuer) VALUES (1, ?) ON CONFLICT(slot) DO NOTHING",
+              )
+              .bind(priorIssuer.replace(/\/+$/, ""))
+              .run();
+            need(
+              inserted.success === true,
+              "candidate-verified-prior-issuer-insert",
+            );
+            const bound = await rows(
+              h.db,
+              "SELECT issuer FROM takosumi_oidc_issuer WHERE slot = 1",
+            );
+            need(
+              bound.length === 1 &&
+                bound[0].issuer === priorIssuer.replace(/\/+$/, ""),
+              "candidate-verified-prior-issuer-readback",
+            );
+          }
           await rejectOidcCallback(
             h,
             issuer,
@@ -1602,10 +1698,11 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
     );
     if (issuer) {
       const observed = issuer.evidence();
+      const verifiedAttempts = issuerBinding ? 7 : 5;
       need(
-        observed.token === 5 &&
-          observed.userinfo === 5 &&
-          observed.jwks === 5 &&
+        observed.token === verifiedAttempts &&
+          observed.userinfo === verifiedAttempts &&
+          observed.jwks === verifiedAttempts &&
           observed.logins === 2,
         "oidc-old-and-new-callbacks-observed",
       );
@@ -1626,7 +1723,12 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         coreVersion: PINS.candidateCore.version,
       },
       wrangler,
-      ledger: { physicalOld: 19, skipped: 19, applied: 21, canonicalNew: 40 },
+      ledger: {
+        physicalOld: 19,
+        skipped: 19,
+        applied: pendingMigrations,
+        canonicalNew: totalMigrations,
+      },
       oldClosed,
       migratedClosed,
       oldSchemaSha256: fixture.snapshot.schemaSha256,
@@ -1642,7 +1744,7 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         "independent-old-backup-reopen",
         "atomic-batch-failure-rollback",
         "physical-ledger-import",
-        "published-core-19-skip-21-apply",
+        "published-core-19-skip-" + pendingMigrations + "-apply",
         "0036-push-fk-repair",
         "all-old-row-projection",
         "closed-store-clone",
@@ -1656,6 +1758,12 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
         ...(issuer
           ? [
               "old-wrong-nonce-and-foreign-subject-refused",
+              ...(issuerBinding
+                ? [
+                    "candidate-unbound-and-mismatched-issuer-refused",
+                    "candidate-verified-prior-issuer-bound-once",
+                  ]
+                : []),
               "current-foreign-subject-refused",
               "old-and-new-encrypted-session-rows",
             ]

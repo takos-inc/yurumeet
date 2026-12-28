@@ -22,14 +22,23 @@ Edge `2.0.0` Hosts fetch `Worker/2.0.0` and `SQLiteMigration/2.0.0` manifests an
   - `worker-manifest.json`: `{ "entrypoint": "takos-worker.js", "files": [{ "path", "url", "sha256", "moduleType": "esm" }] }`
   - `schema-manifest.json`: `{ "files": [{ "path": "migrations/...", "url", "sha256" }, ...] }`
 
-Build the checked-in artifact directory from the native Worker bundle and verify SHA-256 digests:
+Prepare the Worker and all SQL files from the same locked Core release.
+Commit those payloads first. Set `PAYLOAD_COMMIT` to the full 40-character
+Git commit containing those exact bytes. Generate both manifests in a new
+directory outside the checkout.
 
 ```bash
+scratch="$(mktemp -d)"
 bun scripts/prepare-takoform-edge-v2-artifacts.ts \
-  deploy/takoform-edge-v2/artifacts \
-  https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/ \
+  "$scratch/artifacts" \
+  "https://raw.githubusercontent.com/takos-inc/yurumeet/${PAYLOAD_COMMIT:?}/deploy/takoform-edge-v2/artifacts/" \
   --build
 ```
+
+Compare the generated payloads with the pinned commit. Commit the two
+manifests together, then use their commit and hashes for the defaults in
+`variables.tf`. A shallow checkout needs both commits to verify the bytes.
+Never reuse an old manifest after adding a database migration.
 
 All referenced files (`takos-worker.js` and `migrations/*.sql`) and descriptor manifests (`worker-manifest.json`, `schema-manifest.json`) are committed under `deploy/takoform-edge-v2/artifacts/` so Hosts fetch them over HTTPS with HTTP `200`, zero redirects, and `identity` encoding; override `worker_manifest_url`, `worker_manifest_sha256`, `schema_manifest_url`, and `schema_manifest_sha256` when deploying a custom build.
 

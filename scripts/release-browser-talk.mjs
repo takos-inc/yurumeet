@@ -358,6 +358,24 @@ async function seedUnreadIncomingDm(
   return { objectApId, activityApId, published };
 }
 
+// Current writes are peer-scoped. A fresh conversation must not create
+// an older conversation-wide marker, even for the same viewer.
+function archiveCounts(db, actorApId, peerApId, conversationId) {
+  return first(
+    db,
+    `SELECT
+       (SELECT COUNT(*) FROM dm_peer_archived_conversations
+        WHERE actor_ap_id = ? AND target_ap_id = ? AND conversation_id = ?) AS count,
+       (SELECT COUNT(*) FROM dm_archived_conversations
+        WHERE actor_ap_id = ? AND conversation_id = ?) AS legacy`,
+    actorApId,
+    peerApId,
+    conversationId,
+    actorApId,
+    conversationId,
+  );
+}
+
 async function archiveUnreadDiagnostics({
   page,
   db,
@@ -477,12 +495,7 @@ async function archiveUnreadDiagnostics({
       objectApId,
       actorApId,
     ),
-    first(
-      db,
-      "SELECT COUNT(*) AS count FROM dm_archived_conversations WHERE actor_ap_id = ? AND conversation_id = ?",
-      actorApId,
-      conversationId,
-    ),
+    archiveCounts(db, actorApId, peerApId, conversationId),
   ]);
 
   return {
@@ -572,13 +585,11 @@ export async function qualifyBrowserTalk({
     (row) => Boolean(row?.last_read_at),
     "opening the selected DM did not persist read status",
   );
-  const archived = await first(
-    db,
-    "SELECT conversation_id FROM dm_archived_conversations WHERE actor_ap_id = ? AND conversation_id = ?",
-    actorApId,
-    conversationId,
+  const archived = await archiveCounts(db, actorApId, peerApId, conversationId);
+  requireTalk(
+    archived?.count === 0 && archived.legacy === 0,
+    "opening the contact unexpectedly archived the DM",
   );
-  requireTalk(!archived, "opening the contact unexpectedly archived the DM");
   checks.push("browser-talk-contact-opened-and-read-state-persisted");
 
   const unreadPeerApId = `${origin}/ap/users/ga-unread-peer`;
@@ -685,14 +696,14 @@ export async function qualifyBrowserTalk({
       archivedBadgeBody.total === 0,
       "archiving unread DM did not clear the native unread count",
     );
-    const archivedRow = await first(
+    const archivedRow = await archiveCounts(
       db,
-      "SELECT conversation_id FROM dm_archived_conversations WHERE actor_ap_id = ? AND conversation_id = ?",
       actorApId,
+      unreadPeerApId,
       unreadOpener.body.conversation_id,
     );
     requireTalk(
-      !!archivedRow,
+      archivedRow?.count === 1 && archivedRow.legacy === 0,
       "archive click did not persist the conversation",
     );
     await page
@@ -829,14 +840,14 @@ export async function qualifyBrowserTalk({
       restoredBadgeBody.total === 1,
       "unarchive badge request did not return the restored unread DM",
     );
-    const removedArchive = await first(
+    const removedArchive = await archiveCounts(
       db,
-      "SELECT COUNT(*) AS count FROM dm_archived_conversations WHERE actor_ap_id = ? AND conversation_id = ?",
       actorApId,
+      unreadPeerApId,
       unreadOpener.body.conversation_id,
     );
     requireTalk(
-      removedArchive?.count === 0,
+      removedArchive?.count === 0 && removedArchive.legacy === 0,
       "unarchive did not delete durable archive state",
     );
     await archivedContactRow.waitFor({ state: "detached", timeout: 5_000 });

@@ -25,6 +25,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Fetch the Git objects used to verify the Edge v2 distribution
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          mapfile -t pins < <(
+            grep -hoE 'https://raw\.githubusercontent\.com/takos-inc/yurumeet/[0-9a-f]{40}/deploy/takoform-edge-v2/artifacts/' \
+              deploy/takoform-edge-v2/variables.tf \
+              deploy/takoform-edge-v2/artifacts/{worker,schema}-manifest.json |
+              cut -d/ -f6 | sort -u
+          )
+          (( ${#pins[@]} >= 1 && ${#pins[@]} <= 2 ))
+          git fetch --no-tags --no-write-fetch-head --depth=1 \
+            https://github.com/takos-inc/yurumeet.git "${pins[@]}"
+
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # pinned: v2.0.2
         with:
           bun-version: 1.3.14

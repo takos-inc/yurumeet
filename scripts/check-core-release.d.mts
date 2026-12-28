@@ -22,6 +22,13 @@ export function lockedPackageVersion(
   packageName: string,
 ): string | undefined;
 
+export function corePackageBlockers(
+  input: Pick<
+    CoreReleaseInput,
+    "minimumVersion" | "packageJson" | "lockText" | "installedVersions"
+  >,
+): string[];
+
 export function evaluateCoreRelease(input: CoreReleaseInput): CoreReleaseResult;
 
 export function inspectCurrentRepo(

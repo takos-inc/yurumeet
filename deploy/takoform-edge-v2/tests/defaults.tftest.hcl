@@ -30,12 +30,18 @@ run "one_tap_oidc_install_uses_pinned_manifest_defaults" {
   }
 
   assert {
-    condition     = startswith(edge_worker.worker.spec.code.manifest.url, "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/")
+    condition = (
+      can(regex("^https://raw[.]githubusercontent[.]com/takos-inc/yurumeet/[0-9a-f]{40}/deploy/takoform-edge-v2/artifacts/worker-manifest[.]json$", edge_worker.worker.spec.code.manifest.url)) &&
+      edge_worker.worker.spec.code.manifest.sha256 == filesha256("${path.module}/artifacts/worker-manifest.json")
+    )
     error_message = "Default worker_manifest_url must point to the pinned Edge 2.0.0 manifest URL."
   }
 
   assert {
-    condition     = startswith(edge_sqlite_migration.schema.spec.manifest.url, "https://raw.githubusercontent.com/takos-inc/yurumeet/main/deploy/takoform-edge-v2/artifacts/")
+    condition = (
+      edge_sqlite_migration.schema.spec.manifest.url == replace(edge_worker.worker.spec.code.manifest.url, "worker-manifest.json", "schema-manifest.json") &&
+      edge_sqlite_migration.schema.spec.manifest.sha256 == filesha256("${path.module}/artifacts/schema-manifest.json")
+    )
     error_message = "Default schema_manifest_url must point to the pinned Edge 2.0.0 schema manifest URL."
   }
 }
