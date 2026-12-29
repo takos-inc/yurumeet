@@ -10,6 +10,7 @@ import {
   CORE_UPGRADE_MIGRATIONS,
   CORE_UPGRADE_SCHEMA_QUERY,
 } from "./core-upgrade-schema.mjs";
+import { CORE_430_ISSUER_SCHEMA_QUERY } from "./core-issuer-schema-guard.mjs";
 
 const accountId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const dbId = "00000000-0000-4000-8000-000000000001";
@@ -188,12 +189,15 @@ function fixture(
       | "redirect";
     etagDrift?: boolean;
     upgradeResult?: unknown;
+    issuerResult?: unknown;
+    issuerResultAfterUpload?: unknown;
   } = {},
 ) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
   let active = false;
   let promotedReads = 0;
   let candidateReads = 0;
+  let issuerReads = 0;
   const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
     const path = String(url).replace(API, "");
     const method = init?.method ?? "GET";
@@ -312,6 +316,18 @@ function fixture(
             : options.upgradeResult,
         );
       }
+      if (sql === CORE_430_ISSUER_SCHEMA_QUERY) {
+        issuerReads += 1;
+        const issuerResult =
+          issuerReads > 1
+            ? options.issuerResultAfterUpload
+            : options.issuerResult;
+        return envelope(
+          issuerResult === undefined
+            ? [{ success: true, meta: { rows_written: 0 }, results: [] }]
+            : issuerResult,
+        );
+      }
       throw new Error("unexpected D1 metadata query");
     }
     if (
@@ -415,6 +431,104 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
     }
   });
 
+  test("refuses issuer-custody table, ledger, or uncertain D1 evidence before upload", async () => {
+    for (const issuerResult of [
+      [
+        {
+          success: true,
+          results: [{ kind: "schema", name: "takosumi_oidc_issuer" }],
+        },
+      ],
+      [
+        {
+          success: true,
+          results: [
+            { kind: "migration", name: "0043_takosumi_oidc_issuer.sql" },
+          ],
+        },
+      ],
+      [
+        {
+          success: true,
+          results: [
+            { kind: "migration", name: "0042_takosumi_oidc_issuer.sql" },
+          ],
+        },
+      ],
+      [{ success: false, results: [] }],
+      [{ success: true, results: [], meta: { rows_written: 1 } }],
+    ]) {
+      const { provider, calls } = fixture({ issuerResult });
+      const snapshot = await provider.readTrafficAndVersion({
+        requiredSecretNames,
+        expectedConfig: config,
+      });
+      await expect(
+        provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY),
+      ).rejects.toThrow(/issuer-custody/);
+      expect(calls.some((call) => call.path.includes("/versions?"))).toBe(
+        false,
+      );
+      await expect(
+        provider.queryReadonlySchema(otherDbId, CORE_430_ISSUER_SCHEMA_QUERY),
+      ).rejects.toThrow(/captured active Version DB/);
+    }
+  });
+
+  test("a changed or unreadable issuer schema after upload cannot promote or be reread", async () => {
+    for (const issuerResultAfterUpload of [
+      [
+        {
+          success: true,
+          results: [{ kind: "schema", name: "TAKOSUMI_OIDC_ISSUER" }],
+        },
+      ],
+      [
+        {
+          success: true,
+          results: [
+            { kind: "migration", name: "0043_TAKOSUMI_OIDC_ISSUER.SQL" },
+          ],
+        },
+      ],
+      [{ success: false, results: [] }],
+      [{ success: true, results: null }],
+      [{ success: true, results: [], meta: { rows_written: 1 } }],
+    ]) {
+      const { provider, calls } = fixture({ issuerResultAfterUpload });
+      const snapshot = await provider.readTrafficAndVersion({
+        requiredSecretNames,
+        expectedConfig: config,
+      });
+      await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
+      await provider.uploadCodeOnly({
+        bundleBytes: bundle,
+        snapshot,
+        expectedConfig: config,
+        message: "reviewed",
+      });
+      await expect(
+        provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY),
+      ).rejects.toThrow(/issuer-custody/);
+      await expect(
+        provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY),
+      ).rejects.toThrow(/final issuer schema recheck/);
+      await expect(
+        provider.promote({
+          snapshot,
+          versionId: candidate,
+          message: "reviewed",
+        }),
+      ).rejects.toThrow(/lacks the one verified/);
+      expect(
+        calls.filter(
+          (call) =>
+            call.path.endsWith("/deployments") && call.method === "POST",
+        ),
+      ).toHaveLength(0);
+    }
+  });
+
   test("inherits every active binding from the exact serving UUID and verifies built bytes, settings, and active D1", async () => {
     const { provider, calls } = fixture();
     const snapshot = await provider.readTrafficAndVersion({
@@ -451,10 +565,20 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       scope: "migration-0031-through-0041-prerequisites",
     });
     expect(
+      await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY),
+    ).toEqual({
+      kind: "yurumeet.core-430-issuer-schema@v1",
+      safeForCore430: true,
+    });
+    expect(
       calls
         .filter((call) => call.path.includes("/d1/database/"))
         .map((call) => JSON.parse(call.body as string).sql),
-    ).toEqual([MEDIA_DELETION_SCHEMA_QUERY, CORE_UPGRADE_SCHEMA_QUERY]);
+    ).toEqual([
+      MEDIA_DELETION_SCHEMA_QUERY,
+      CORE_UPGRADE_SCHEMA_QUERY,
+      CORE_430_ISSUER_SCHEMA_QUERY,
+    ]);
     const uploaded = await provider.uploadCodeOnly({
       bundleBytes: bundle,
       snapshot,
@@ -464,7 +588,19 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
     expect(uploaded).toEqual({ versionId: candidate, sha256: sha });
     await expect(
       provider.queryReadonlySchema(dbId, CORE_UPGRADE_SCHEMA_QUERY),
-    ).rejects.toThrow(/before code upload/);
+    ).rejects.toThrow(/final issuer schema recheck/);
+    await expect(
+      provider.promote({ snapshot, versionId: candidate, message: "reviewed" }),
+    ).rejects.toThrow(/lacks the one verified/);
+    expect(
+      await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY),
+    ).toEqual({
+      kind: "yurumeet.core-430-issuer-schema@v1",
+      safeForCore430: true,
+    });
+    await expect(
+      provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY),
+    ).rejects.toThrow(/final issuer schema recheck/);
     expect(
       calls.filter(
         (call) => call.path === `${base}/content/v2?version=${candidate}`,
@@ -509,16 +645,18 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
         (call) => call.path === `${base}/content/v2?version=${candidate}`,
       ),
     ).toHaveLength(3);
-    // D1's read-only query API also uses POST; keep both metadata calls before
-    // the only two provider mutations.
+    // D1's read-only query API also uses POST. Recheck the same database
+    // after upload, immediately before the Deployment write.
     const nonGetRequests = calls.filter((call) => call.method !== "GET");
     expect(nonGetRequests.map((call) => call.path)).toEqual([
       `/accounts/${accountId}/d1/database/${dbId}/query`,
       `/accounts/${accountId}/d1/database/${dbId}/query`,
+      `/accounts/${accountId}/d1/database/${dbId}/query`,
       `${base}/versions?bindings_inherit=strict`,
+      `/accounts/${accountId}/d1/database/${dbId}/query`,
       `${base}/deployments`,
     ]);
-    expect(JSON.parse(nonGetRequests[3]?.body as string)).toEqual({
+    expect(JSON.parse(nonGetRequests[5]?.body as string)).toEqual({
       strategy: "percentage",
       versions: [{ version_id: candidate, percentage: 100 }],
       annotations: { "workers/message": "commit:0123456789" },
@@ -699,6 +837,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       expectedConfig: config,
       message: "reviewed",
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     const promoted = await provider.promote({
       snapshot,
       versionId: uploaded.versionId,
@@ -789,6 +928,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       message: "reviewed",
     });
     expect(uploaded.sha256).toBe(sha);
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     await expect(
       provider.promote({
         snapshot,
@@ -896,6 +1036,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       expectedConfig: config,
       message: "reviewed",
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     let failure: unknown;
     try {
       await provider.promote({
@@ -942,6 +1083,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       expectedConfig: config,
       message: "reviewed",
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     const promoted = await provider.promote({
       snapshot,
       versionId: uploaded.versionId,

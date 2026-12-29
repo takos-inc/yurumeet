@@ -22,6 +22,10 @@ import {
   CORE_UPGRADE_SCHEMA_QUERY,
   validateCoreUpgradeQueryResults,
 } from "./core-upgrade-schema.mjs";
+import {
+  CORE_430_ISSUER_SCHEMA_QUERY,
+  validateCore430IssuerSchemaResults,
+} from "./core-issuer-schema-guard.mjs";
 
 const repo = new URL("../", import.meta.url);
 const dbId = "00000000-0000-4000-8000-000000000001";
@@ -519,14 +523,19 @@ async function checkedInCoreMetadataRows() {
         "INSERT OR IGNORE INTO yurucommu_migrations (name) VALUES (?)",
       ).run(name);
     }
-    const rows = db.query(CORE_UPGRADE_SCHEMA_QUERY).all();
-    validateCoreUpgradeQueryResults([{ success: true, results: rows }]);
-    return rows;
+    const coreRows = db.query(CORE_UPGRADE_SCHEMA_QUERY).all();
+    const issuerRows = db.query(CORE_430_ISSUER_SCHEMA_QUERY).all();
+    validateCoreUpgradeQueryResults([{ success: true, results: coreRows }]);
+    validateCore430IssuerSchemaResults([
+      { success: true, results: issuerRows },
+    ]);
+    return { coreRows, issuerRows };
   } finally {
     db.close();
   }
 }
-const coreMetadataRows = await checkedInCoreMetadataRows();
+const { coreRows: coreMetadataRows, issuerRows: issuerMetadataRows } =
+  await checkedInCoreMetadataRows();
 
 function deployResultFrom(output: string) {
   const markerAt = output.lastIndexOf('"kind": "takos.deploy-result@v1"');
@@ -568,6 +577,22 @@ async function createIsolatedDeployFixture(
     queryMode?: "valid" | "denied" | "invalid-json" | "missing-schema";
     coreQueryMode?:
       "valid" | "denied" | "malformed" | "write-reported" | `missing:${string}`;
+    issuerQueryMode?:
+      | "valid"
+      | "table"
+      | "ledger"
+      | "candidate-ledger"
+      | "denied"
+      | "write-reported"
+      | "malformed";
+    issuerQueryModeAfterUpload?:
+      | "valid"
+      | "table"
+      | "ledger"
+      | "candidate-ledger"
+      | "denied"
+      | "write-reported"
+      | "malformed";
     versionPostMode?: "valid" | "denied" | "lost-ack" | "bad-readback";
     deploymentPostMode?: "valid" | "denied" | "lost-ack";
     smokeError?: boolean;
@@ -594,6 +619,7 @@ async function createIsolatedDeployFixture(
     "deploy.mjs",
     "check-media-deletion-schema.mjs",
     "core-upgrade-schema.mjs",
+    "core-issuer-schema-guard.mjs",
     "release-artifact-manifest.mjs",
     "release-identity.mjs",
     "yurumeet-code-only-provider.mjs",
@@ -711,7 +737,8 @@ globalThis.fetch = async (input, init = {}) => {
     const databaseId = path.slice(d1Prefix.length, -"/query".length);
     const queryBody = JSON.parse(init.body);
     const query = queryBody.sql === process.env.SCHEMA_QUERY ? "media"
-      : queryBody.sql === process.env.CORE_SCHEMA_QUERY ? "core" : "unknown";
+      : queryBody.sql === process.env.CORE_SCHEMA_QUERY ? "core"
+      : queryBody.sql === process.env.ISSUER_SCHEMA_QUERY ? "issuer" : "unknown";
     log("POST D1 query", { databaseId, query });
     if (query === "unknown" || /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b/i.test(queryBody.sql)) {
       return response({ errors: [{ code: 9104 }] }, 400);
@@ -723,6 +750,15 @@ globalThis.fetch = async (input, init = {}) => {
       let rows = JSON.parse(process.env.SCHEMA_ROWS);
       if (process.env.QUERY_MODE === "missing-schema") rows = rows.slice(1);
       return response([{ success: true, meta: {}, results: rows }]);
+    }
+    if (query === "issuer") {
+      const mode = candidateVersion ? process.env.ISSUER_QUERY_MODE_AFTER_UPLOAD : process.env.ISSUER_QUERY_MODE;
+      const rows = mode === "table" ? [{ kind: "schema", name: "takosumi_oidc_issuer" }]
+        : mode === "ledger" ? [{ kind: "migration", name: "0043_takosumi_oidc_issuer.sql" }]
+        : mode === "candidate-ledger" ? [{ kind: "migration", name: "0042_takosumi_oidc_issuer.sql" }]
+        : mode === "malformed" ? null : JSON.parse(process.env.ISSUER_SCHEMA_ROWS);
+      return response([{ success: mode !== "denied",
+        meta: mode === "write-reported" ? { rows_written: 1 } : {}, results: rows }]);
     }
     let rows = JSON.parse(process.env.CORE_SCHEMA_ROWS);
     const mode = process.env.CORE_QUERY_MODE;
@@ -838,6 +874,11 @@ esac
     SCHEMA_QUERY: MEDIA_DELETION_SCHEMA_QUERY,
     CORE_SCHEMA_ROWS: JSON.stringify(coreMetadataRows),
     CORE_SCHEMA_QUERY: CORE_UPGRADE_SCHEMA_QUERY,
+    ISSUER_QUERY_MODE: options.issuerQueryMode ?? "valid",
+    ISSUER_QUERY_MODE_AFTER_UPLOAD:
+      options.issuerQueryModeAfterUpload ?? "valid",
+    ISSUER_SCHEMA_ROWS: JSON.stringify(issuerMetadataRows),
+    ISSUER_SCHEMA_QUERY: CORE_430_ISSUER_SCHEMA_QUERY,
     VERSION_POST_MODE: options.versionPostMode ?? "valid",
     DEPLOYMENT_POST_MODE: options.deploymentPostMode ?? "valid",
     AUTH_MODE: options.authMode ?? "valid",
@@ -877,10 +918,18 @@ function commandLines(
   return result.commands.split("\n").filter(Boolean);
 }
 
-function expectBothSchemaQueries(api: ReturnType<typeof apiLines>) {
+function expectSchemaQueries(
+  api: ReturnType<typeof apiLines>,
+  issuerReads = 2,
+) {
   expect(api.filter((event) => event.action === "POST D1 query")).toEqual([
     { action: "POST D1 query", databaseId: fixtureDbId, query: "media" },
     { action: "POST D1 query", databaseId: fixtureDbId, query: "core" },
+    ...Array.from({ length: issuerReads }, () => ({
+      action: "POST D1 query",
+      databaseId: fixtureDbId,
+      query: "issuer",
+    })),
   ]);
 }
 
@@ -977,7 +1026,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       commands.filter((line) => line.startsWith("wrangler auth token --json")),
     ).toHaveLength(1);
     expect(api[0].action).toBe("GET deployments");
-    expectBothSchemaQueries(api);
+    expectSchemaQueries(api);
     const uploads = api.filter((event) => event.action === "POST version");
     const promotions = api.filter(
       (event) => event.action === "POST deployment",
@@ -1054,7 +1103,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       "YURUCOMMU_SESSION_HASH_SALT",
     ]);
     expect(uploads[0].inheritNames).not.toContain("AUTH_PASSWORD_HASH");
-    expectBothSchemaQueries(api);
+    expectSchemaQueries(api);
     expect(api.filter((event) => event.action === "POST deployment")).toEqual([
       { action: "POST deployment", versionId: candidateId, percentage: 100 },
     ]);
@@ -1159,7 +1208,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       const result = await createIsolatedDeployFixture({ coreQueryMode });
       const api = apiLines(result);
       expect(result.exitCode, coreQueryMode).not.toBe(0);
-      expectBothSchemaQueries(api);
+      expectSchemaQueries(api, 0);
       expect(
         api.filter((event) => event.action === "POST version"),
         coreQueryMode,
@@ -1180,6 +1229,71 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       );
       expect(deployResultFrom(result.stderr).phase, coreQueryMode).toBe(
         "PRE_UPLOAD_FAILURE",
+      );
+    }
+  });
+
+  test("refuses Core 4.3.0 on issuer custody or uncertain schema before Version upload", async () => {
+    for (const issuerQueryMode of [
+      "table",
+      "ledger",
+      "candidate-ledger",
+      "denied",
+      "write-reported",
+      "malformed",
+    ] as const) {
+      const result = await createIsolatedDeployFixture({ issuerQueryMode });
+      const api = apiLines(result);
+      expect(result.exitCode, issuerQueryMode).not.toBe(0);
+      expectSchemaQueries(api, 1);
+      expect(
+        api.filter((event) => event.action === "POST version"),
+        issuerQueryMode,
+      ).toHaveLength(0);
+      expect(
+        api.filter((event) => event.action === "POST deployment"),
+        issuerQueryMode,
+      ).toHaveLength(0);
+      const record = deployResultFrom(result.stderr);
+      expect(record.phase, issuerQueryMode).toBe("PRE_UPLOAD_FAILURE");
+      expect(record, issuerQueryMode).not.toHaveProperty("rollbackRequest");
+      expect(record.rollbackPrerequisite).toContain("issuer-custody schema");
+      expect(result.stderr).toContain(
+        "issuer-custody preflight rejected schema metadata",
+      );
+    }
+  });
+
+  test("rechecks issuer custody after upload and refuses promotion or an old rollback offer on change", async () => {
+    for (const issuerQueryModeAfterUpload of [
+      "table",
+      "ledger",
+      "candidate-ledger",
+      "denied",
+      "write-reported",
+      "malformed",
+    ] as const) {
+      const result = await createIsolatedDeployFixture({
+        issuerQueryModeAfterUpload,
+      });
+      const api = apiLines(result);
+      expect(result.exitCode, issuerQueryModeAfterUpload).not.toBe(0);
+      expectSchemaQueries(api);
+      expect(
+        api.filter((event) => event.action === "POST version"),
+      ).toHaveLength(1);
+      expect(
+        api.filter((event) => event.action === "POST deployment"),
+      ).toHaveLength(0);
+      const record = deployResultFrom(result.stderr);
+      expect(record.phase).toBe("POST_UPLOAD_INDETERMINATE");
+      expect(record).not.toHaveProperty("rollbackRequest");
+      expect(record.previousDeployment.versions).toEqual([
+        { version_id: predecessorId, percentage: 100 },
+      ]);
+      expect(record.rollbackPrerequisite).toContain("issuer-custody schema");
+      expect(result.stderr).toContain(
+        "issuer-custody preflight rejected schema metadata",
       );
     }
   });
@@ -1205,14 +1319,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       expect(record.previousDeployment.versions).toEqual([
         { version_id: predecessorId, percentage: 100 },
       ]);
-      expect(record.rollbackRequest).toMatchObject({
-        method: "POST",
-        path: `/accounts/${accountId}/workers/scripts/yurumeet/deployments`,
-        body: {
-          strategy: "percentage",
-          versions: [{ version_id: predecessorId, percentage: 100 }],
-        },
-      });
+      expect(record).not.toHaveProperty("rollbackRequest");
     }
   });
 

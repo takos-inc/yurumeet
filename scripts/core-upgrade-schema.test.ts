@@ -7,6 +7,10 @@ import {
 } from "./core-upgrade-schema.mjs";
 
 import { metadataRows } from "./core-upgrade-fixture.ts";
+import {
+  CORE_430_ISSUER_SCHEMA_QUERY,
+  validateCore430IssuerSchemaResults,
+} from "./core-issuer-schema-guard.mjs";
 
 function response(rows: unknown[], meta: Record<string, unknown> = {}) {
   return [{ success: true, results: rows, meta }];
@@ -171,6 +175,79 @@ describe("Core 4.3.0 D1 upgrade readiness", () => {
       response(rows, { rows_written: "0" }),
     ]) {
       expect(() => validateCoreUpgradeQueryResults(result)).toThrow();
+    }
+  });
+});
+
+describe("Core 4.3.0 issuer custody exclusion", () => {
+  const result = (rows: unknown[], meta: Record<string, unknown> = {}) => [
+    { success: true, results: rows, meta },
+  ];
+
+  test("reads the actual schema and product ledger without writing", () => {
+    expect(CORE_430_ISSUER_SCHEMA_QUERY).toContain("sqlite_schema");
+    expect(CORE_430_ISSUER_SCHEMA_QUERY).toContain("yurucommu_migrations");
+    expect(CORE_430_ISSUER_SCHEMA_QUERY).toContain(
+      "0043_takosumi_oidc_issuer.sql",
+    );
+    expect(CORE_430_ISSUER_SCHEMA_QUERY).not.toContain("_cf_migrations");
+    expect(CORE_430_ISSUER_SCHEMA_QUERY).not.toMatch(
+      /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b/iu,
+    );
+    const db = new Database(":memory:");
+    try {
+      db.exec("CREATE TABLE yurucommu_migrations (name TEXT PRIMARY KEY)");
+      const read = () => result(db.query(CORE_430_ISSUER_SCHEMA_QUERY).all());
+      expect(validateCore430IssuerSchemaResults(read())).toEqual({
+        kind: "yurumeet.core-430-issuer-schema@v1",
+        safeForCore430: true,
+      });
+      db.exec(
+        "CREATE TABLE takosumi_oidc_issuer (slot INTEGER PRIMARY KEY CHECK(slot=1), issuer TEXT NOT NULL)",
+      );
+      expect(() => validateCore430IssuerSchemaResults(read())).toThrow(
+        /issuer custody/,
+      );
+      db.exec("DROP TABLE takosumi_oidc_issuer");
+      db.exec(
+        "CREATE TABLE TAKOSUMI_OIDC_ISSUER (slot INTEGER PRIMARY KEY, issuer TEXT NOT NULL)",
+      );
+      expect(() => validateCore430IssuerSchemaResults(read())).toThrow(
+        /issuer custody/,
+      );
+      db.exec("DROP TABLE TAKOSUMI_OIDC_ISSUER");
+      db.exec(
+        "INSERT INTO yurucommu_migrations VALUES ('0043_TAKOSUMI_OIDC_ISSUER.SQL')",
+      );
+      expect(() => validateCore430IssuerSchemaResults(read())).toThrow(
+        /issuer custody/,
+      );
+      db.exec("DELETE FROM yurucommu_migrations");
+      db.exec(
+        "INSERT INTO yurucommu_migrations VALUES ('0042_TAKOSUMI_OIDC_ISSUER.SQL')",
+      );
+      expect(() => validateCore430IssuerSchemaResults(read())).toThrow(
+        /issuer custody/,
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("unknown, partial, or write-reported readback cannot authorize old code", () => {
+    for (const value of [
+      null,
+      [],
+      [{ success: false, results: [] }],
+      [{ success: true, results: null }],
+      result([], { changed_db: true }),
+      result([], { rows_written: 1 }),
+      result([], { changes: 1 }),
+      result([], { rows_written: "0" }),
+    ]) {
+      expect(() => validateCore430IssuerSchemaResults(value)).toThrow(
+        /issuer custody/,
+      );
     }
   });
 });

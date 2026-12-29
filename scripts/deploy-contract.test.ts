@@ -86,14 +86,24 @@ describe("deploy contract", () => {
     expect(worker?.obligations.provenance).toContain("migration 0030");
     expect(worker?.obligations.provenance).toContain("migration 0031–0041");
     expect(worker?.obligations.provenance).toContain(
+      "no 0043 issuer-custody table or ledger",
+    );
+    expect(worker?.obligations.provenance).toContain(
+      "rechecks issuer custody on the same D1 before promoting",
+    );
+    expect(worker?.obligations.provenance).toContain(
       "without applying migrations or writing schema/data",
     );
     expect(worker?.covers).toContain("scripts/core-upgrade-schema.mjs");
+    expect(worker?.covers).toContain("scripts/core-issuer-schema-guard.mjs");
     expect(worker?.obligations["failure-handling"]).toMatch(
       /session-salt config blocks before .*gate/u,
     );
     expect(worker?.obligations["failure-handling"]).toContain(
-      "migration 0030–0041 metadata prerequisites blocks before Version upload",
+      "migration 0030–0041 metadata prerequisites",
+    );
+    expect(worker?.obligations["failure-handling"]).toContain(
+      "0043 issuer custody blocks before Version upload",
     );
     expect(worker?.obligations["independent-review"]).toContain(
       "strict secret inheritance",
@@ -125,6 +135,12 @@ describe("deploy contract", () => {
       "not an atomic compare-and-swap",
     );
     expect(worker?.obligations.reversal).toContain("operator serialization");
+    expect(worker?.obligations.reversal).toContain(
+      "re-read the bound D1 for 0043 issuer custody",
+    );
+    expect(worker?.obligations.reversal).toContain(
+      "both Core 4.3.0 issuer schema checks passed",
+    );
   });
 
   test("keeps the checked-in Wrangler config as the flexible local-dev template", () => {

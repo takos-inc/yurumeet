@@ -133,6 +133,19 @@ Official publications go through the single deploy entrypoint (`bun run deploy -
 - `bun run deploy -- yurumeet-worker-release [--dry-run|--execute]` — immutable GitHub Release publication
 - `bun run deploy -- yurumeet-site --environment=integration|production` — `yurumeet.com` landing page publication (see [`site/DEPLOY.md`](site/DEPLOY.md))
 
+The current Worker embeds Core 4.3.0. Its code-only deploy reads the bound D1
+schema and `yurucommu_migrations` ledger before upload and again before
+Deployment promotion, and refuses a database
+with the `takosumi_oidc_issuer` table or the 0043 issuer migration (including
+the earlier unpublished 0042 issuer candidate). That database needs a Worker
+which enforces the issuer pin; do not roll it back to this artifact. An immutable
+Worker Release is only a code artifact and does not qualify a particular D1.
+Before manually restoring an older Deployment or activating a pinned release,
+re-read the same bound D1 and verify its schema, migration ledger, and the
+target Worker's issuer behavior. If history or readback is uncertain, retain
+the matching Worker and repair forward. The printed rollback request is
+conditional on this fresh check and is never executed automatically.
+
 ## Security & License
 
 - **Security**: Authentication and secrets fail closed across Edge v2, Docker, and Cloudflare deployments; `ENCRYPTION_KEY`, `YURUCOMMU_SESSION_HASH_SALT`, and auth credentials are delivered via write-only `private_inputs_wo` on Edge v2. See [`SECURITY.md`](SECURITY.md) for vulnerability reporting.

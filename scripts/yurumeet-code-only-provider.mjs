@@ -7,6 +7,10 @@ import {
   CORE_UPGRADE_SCHEMA_QUERY,
   validateCoreUpgradeQueryResults,
 } from "./core-upgrade-schema.mjs";
+import {
+  CORE_430_ISSUER_SCHEMA_QUERY,
+  validateCore430IssuerSchemaResults,
+} from "./core-issuer-schema-guard.mjs";
 
 const API = "https://api.cloudflare.com/client/v4";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -559,6 +563,8 @@ export function createYurumeetCodeOnlyProvider({
   let phase = "PRE_UPLOAD_FAILURE";
   let uploadStarted = false;
   let promotionStarted = false;
+  let postUploadIssuerReadStarted = false;
+  let postUploadIssuerSafe = false;
   let acknowledgedVersionId;
   let acknowledgedDeploymentId;
   let uploadedSha256;
@@ -1053,11 +1059,21 @@ export function createYurumeetCodeOnlyProvider({
     databaseId,
     sql = MEDIA_DELETION_SCHEMA_QUERY,
   ) {
-    if (uploadStarted)
-      throw failure("schema query must complete before code upload");
+    const postUpload = uploadStarted;
+    if (
+      postUpload &&
+      (sql !== CORE_430_ISSUER_SCHEMA_QUERY ||
+        !uploadedSha256 ||
+        promotionStarted ||
+        postUploadIssuerReadStarted)
+    )
+      throw failure(
+        "only one final issuer schema recheck is allowed before Deployment promotion",
+      );
     if (
       sql !== MEDIA_DELETION_SCHEMA_QUERY &&
-      sql !== CORE_UPGRADE_SCHEMA_QUERY
+      sql !== CORE_UPGRADE_SCHEMA_QUERY &&
+      sql !== CORE_430_ISSUER_SCHEMA_QUERY
     )
       throw failure(
         "only fixed read-only migration metadata queries are allowed",
@@ -1065,6 +1081,7 @@ export function createYurumeetCodeOnlyProvider({
     requireUuid(databaseId, "schema target D1 id");
     if (!recovery || capturedDatabaseId !== databaseId)
       throw failure("schema target must be the captured active Version DB");
+    if (postUpload) postUploadIssuerReadStarted = true;
     const result = await request(
       `/accounts/${accountId}/d1/database/${databaseId}/query`,
       {
@@ -1074,6 +1091,17 @@ export function createYurumeetCodeOnlyProvider({
     );
     if (sql === MEDIA_DELETION_SCHEMA_QUERY) {
       return validateMediaDeletionQueryResults(result);
+    }
+    if (sql === CORE_430_ISSUER_SCHEMA_QUERY) {
+      try {
+        const proof = validateCore430IssuerSchemaResults(result);
+        if (postUpload) postUploadIssuerSafe = true;
+        return proof;
+      } catch {
+        throw failure(
+          "Core 4.3.0 D1 issuer-custody preflight rejected schema metadata",
+        );
+      }
     }
     try {
       return validateCoreUpgradeQueryResults(result);
@@ -1180,6 +1208,7 @@ export function createYurumeetCodeOnlyProvider({
     if (
       !uploadStarted ||
       !uploadedSha256 ||
+      !postUploadIssuerSafe ||
       promotionStarted ||
       versionId !== acknowledgedVersionId
     ) {
