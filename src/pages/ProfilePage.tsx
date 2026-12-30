@@ -400,8 +400,16 @@ export default function ProfilePage() {
                       class="p-profile-banner"
                       classList={{ "has-image": !!bannerUrl() }}
                     >
-                      <Show when={bannerUrl()}>
-                        {(src) => <img src={src()} alt="" />}
+                      <Show keyed when={bannerUrl()}>
+                        {(src) => (
+                          <img
+                            src={src}
+                            alt=""
+                            onError={(event) => {
+                              event.currentTarget.hidden = true;
+                            }}
+                          />
+                        )}
                       </Show>
                     </div>
                     <div class="p-profile-id">

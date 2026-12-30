@@ -364,7 +364,7 @@ export function QRCodeModal(props: { onClose: () => void }) {
 
   return (
     <div
-      class="p-sheet"
+      class="p-sheet p-qr-sheet"
       role="dialog"
       aria-modal="true"
       aria-label="友だち追加"

@@ -4539,6 +4539,7 @@ ul {
 
 .p-profile-meta {
   padding: 10px 16px 14px;
+  overflow-wrap: anywhere;
 }
 
 .p-profile-name {
@@ -6272,6 +6273,9 @@ ul {
 
 .p-qr-mine strong,
 .p-qr-result strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
   font-size: 16px;
 }
 
@@ -6279,6 +6283,9 @@ ul {
 .p-qr-result small {
   color: var(--ym-text-faint);
   font-size: 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 .p-qr-code {
@@ -6288,6 +6295,33 @@ ul {
   border-radius: 16px;
   background: var(--ym-qr-bg);
   padding: 16px;
+}
+
+/* Keep the code and its white margin at full size. On short displays
+   the tabs scroll with the content, leaving the close button in reach. */
+@media (max-height: 480px) {
+  .p-sheet.p-qr-sheet {
+    padding: 0;
+  }
+
+  .p-qr-sheet .p-sheet-panel {
+    display: block;
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-top: 72px;
+  }
+
+  .p-qr-sheet .p-sheet-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--ym-surface);
+  }
+
+  .p-qr-body {
+    overflow: visible;
+  }
 }
 
 .p-qr-hint {

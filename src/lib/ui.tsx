@@ -1,4 +1,4 @@
-import { Show, type JSX } from "solid-js";
+import { createSignal, Show, type JSX } from "solid-js";
 import { A } from "@solidjs/router";
 import { splitHighlight } from "./message-search.ts";
 
@@ -18,7 +18,7 @@ export function titleFor(value: ActorLike): string {
 }
 
 export function initialFor(value: ActorLike): string {
-  return titleFor(value).slice(0, 1).toUpperCase() || "Y";
+  return Array.from(titleFor(value).trim())[0]?.toUpperCase() || "Y";
 }
 
 export function actorHandle(value: ActorLike): string {
@@ -302,8 +302,19 @@ export function UserAvatar(props: {
       style={style()}
       aria-hidden="true"
     >
-      <Show when={props.value.icon_url} fallback={initialFor(props.value)}>
-        {(src) => <img src={src()} alt="" />}
+      <Show
+        keyed
+        when={props.value.icon_url}
+        fallback={initialFor(props.value)}
+      >
+        {(src) => {
+          const [failed, setFailed] = createSignal(false);
+          return (
+            <Show when={!failed()} fallback={initialFor(props.value)}>
+              <img src={src} alt="" onError={() => setFailed(true)} />
+            </Show>
+          );
+        }}
       </Show>
     </span>
   );

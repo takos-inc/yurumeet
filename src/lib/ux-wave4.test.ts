@@ -51,6 +51,23 @@ describe("Wave 4 keyboard submit shortcut", () => {
 });
 
 describe("Wave 4 QRCodeModal manual fallback, contrast fixes, skeletons, and modal ergonomics", () => {
+  test("QR handles wrap long federated identities while the sheet body stays scrollable", () => {
+    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    const handle =
+      css.match(/\.p-qr-mine small,\s*\.p-qr-result small\s*\{[^}]*\}/)?.[0] ??
+      "";
+    expect(handle).toContain("max-width: 100%;");
+    expect(handle).toContain("overflow-wrap: anywhere;");
+    const sheetBody = css.match(/\.p-sheet-body\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(sheetBody).toContain("overflow-y: auto;");
+    const profile = css.match(/\.p-profile-meta\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(profile).toContain("overflow-wrap: anywhere;");
+    const qrPanel =
+      css.match(/\.p-qr-sheet \.p-sheet-panel\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(qrPanel).toContain("overflow-y: auto;");
+    expect(qrPanel).toContain("max-height: 100%;");
+  });
+
   test("QRCodeModal provides manual handle/URL lookup alongside camera error recovery", () => {
     const qrSrc = readFileSync(
       new URL("../components/QRCodeModal.tsx", import.meta.url),
