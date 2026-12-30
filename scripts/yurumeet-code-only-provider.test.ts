@@ -10,7 +10,10 @@ import {
   CORE_UPGRADE_MIGRATIONS,
   CORE_UPGRADE_SCHEMA_QUERY,
 } from "./core-upgrade-schema.mjs";
-import { CORE_430_ISSUER_SCHEMA_QUERY } from "./core-issuer-schema-guard.mjs";
+import {
+  CORE_430_ISSUER_SCHEMA_QUERY,
+  CORE_431_SCHEMA_QUERY,
+} from "./core-issuer-schema-guard.mjs";
 
 const accountId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const dbId = "00000000-0000-4000-8000-000000000001";
@@ -191,6 +194,7 @@ function fixture(
     upgradeResult?: unknown;
     issuerResult?: unknown;
     issuerResultAfterUpload?: unknown;
+    release431Result?: unknown;
   } = {},
 ) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
@@ -324,8 +328,19 @@ function fixture(
             : options.issuerResult;
         return envelope(
           issuerResult === undefined
-            ? [{ success: true, meta: { rows_written: 0 }, results: [] }]
+            ? [
+                {
+                  success: true,
+                  meta: { rows_written: 0 },
+                  results: metadataRows({}, CORE_430_ISSUER_SCHEMA_QUERY),
+                },
+              ]
             : issuerResult,
+        );
+      }
+      if (sql === CORE_431_SCHEMA_QUERY) {
+        return envelope(
+          options.release431Result ?? [{ success: true, results: [] }],
         );
       }
       throw new Error("unexpected D1 metadata query");
@@ -491,6 +506,19 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
           ],
         },
       ],
+      [
+        {
+          success: true,
+          results: [
+            ...metadataRows({}, CORE_430_ISSUER_SCHEMA_QUERY),
+            {
+              kind: "migration",
+              name: "0042_scoped_media_staged_references.sql",
+              detail: "",
+            },
+          ],
+        },
+      ],
       [{ success: false, results: [] }],
       [{ success: true, results: null }],
       [{ success: true, results: [], meta: { rows_written: 1 } }],
@@ -527,6 +555,47 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
         ),
       ).toHaveLength(0);
     }
+  });
+
+  test("rejects an incomplete 4.3.1 candidate and binds final readback to the preflight mode", async () => {
+    const { provider, calls } = fixture();
+    const snapshot = await provider.readTrafficAndVersion({
+      requiredSecretNames,
+      expectedConfig: config,
+    });
+    await expect(
+      provider.queryReadonlySchema(dbId, CORE_431_SCHEMA_QUERY),
+    ).rejects.toThrow(/media\/issuer-custody/);
+    await expect(
+      provider.uploadCodeOnly({
+        bundleBytes: bundle,
+        snapshot,
+        expectedConfig: config,
+        message: "reviewed",
+      }),
+    ).rejects.toThrow(/lacks a verified D1/);
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
+    await provider.uploadCodeOnly({
+      bundleBytes: bundle,
+      snapshot,
+      expectedConfig: config,
+      message: "reviewed",
+    });
+    await expect(
+      provider.queryReadonlySchema(dbId, CORE_431_SCHEMA_QUERY),
+    ).rejects.toThrow(/final issuer schema recheck/);
+    await expect(
+      provider.promote({
+        snapshot,
+        versionId: candidate,
+        message: "reviewed",
+      }),
+    ).rejects.toThrow(/lacks the one verified/);
+    expect(
+      calls.filter(
+        (call) => call.path.endsWith("/deployments") && call.method === "POST",
+      ),
+    ).toHaveLength(0);
   });
 
   test("inherits every active binding from the exact serving UUID and verifies built bytes, settings, and active D1", async () => {
@@ -788,6 +857,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
         requiredSecretNames,
         expectedConfig: config,
       });
+      await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
       await expect(
         provider.uploadCodeOnly({
           bundleBytes: bundle,
@@ -831,6 +901,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       requiredSecretNames,
       expectedConfig: config,
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     const uploaded = await provider.uploadCodeOnly({
       bundleBytes: bundle,
       snapshot,
@@ -868,6 +939,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       requiredSecretNames,
       expectedConfig: config,
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     const uploaded = await provider.uploadCodeOnly({
       bundleBytes: bundle,
       snapshot,
@@ -891,6 +963,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
         requiredSecretNames,
         expectedConfig: config,
       });
+      await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
       await expect(
         provider.uploadCodeOnly({
           bundleBytes: bundle,
@@ -921,6 +994,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       requiredSecretNames,
       expectedConfig: config,
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     const uploaded = await provider.uploadCodeOnly({
       bundleBytes: bundle,
       snapshot,
@@ -951,6 +1025,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
         requiredSecretNames,
         expectedConfig: config,
       });
+      await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
       let failure: unknown;
       try {
         await provider.uploadCodeOnly({
@@ -1005,6 +1080,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       requiredSecretNames,
       expectedConfig: config,
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     let failure: unknown;
     try {
       await provider.uploadCodeOnly({
@@ -1030,6 +1106,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       requiredSecretNames,
       expectedConfig: config,
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     const uploaded = await provider.uploadCodeOnly({
       bundleBytes: bundle,
       snapshot,
@@ -1077,6 +1154,7 @@ describe("Yurumeet code-only Cloudflare publisher", () => {
       requiredSecretNames,
       expectedConfig: config,
     });
+    await provider.queryReadonlySchema(dbId, CORE_430_ISSUER_SCHEMA_QUERY);
     const uploaded = await provider.uploadCodeOnly({
       bundleBytes: bundle,
       snapshot,

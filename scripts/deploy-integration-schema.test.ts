@@ -18,7 +18,9 @@ import {
   recoverPrefix32IntegrationSchema,
 } from "./deploy-integration-schema.mjs";
 
-const repo = resolve(import.meta.dir, "..");
+import { native430Fixture } from "./native-430-fixture.ts";
+const applicationRoot = resolve(import.meta.dir, "..");
+const repo = await native430Fixture(applicationRoot);
 const accountId = "a".repeat(32);
 const databaseId = "11111111-2222-4333-8444-555555555555";
 const token = "synthetic-test-token";
@@ -418,6 +420,47 @@ function args(
   };
 }
 
+test("the native historical adapter only accepts a real 4.3.0 application checkout", async () => {
+  const versions = ["core", "api"].map(
+    (name) =>
+      JSON.parse(
+        readFileSync(
+          join(
+            applicationRoot,
+            "node_modules/@takosjp",
+            "yurucommu-" + name,
+            "package.json",
+          ),
+          "utf8",
+        ),
+      ).version,
+  );
+  expect(versions[0]).toBe(versions[1]);
+  const qualified =
+    integrationSchemaTestSupport.verifyCoreInputs(applicationRoot);
+  if (versions[0] === "4.3.0") {
+    expect((await qualified).applyMigrations).toBeFunction();
+    return;
+  }
+  expect(versions[0]).toBe("4.3.1");
+  await expect(qualified).rejects.toThrow(
+    "installed Core/API versions are not the qualified 4.3.0 release",
+  );
+  // The current app's 40-file prefix must still match the actual old
+  // package, including the input to the D1-specific 0003 override.
+  for (const name of names) {
+    const relative = join(
+      "node_modules/@takosjp/yurucommu-core/migrations",
+      name,
+    );
+    expect(
+      readFileSync(join(applicationRoot, relative)).equals(
+        readFileSync(join(repo, relative)),
+      ),
+    ).toBe(true);
+  }
+});
+
 test("pins the installed Core runner, all 40 SQL digests, and matching schema bundle", async () => {
   const inputs = await integrationSchemaTestSupport.verifyCoreInputs(repo);
   expect(integrationSchemaTestSupport.coreVersion).toBe("4.3.0");
@@ -430,7 +473,7 @@ test("keeps the Core 4.2.1 / v0.2.0 qualification as a separate historical basel
   const baseline = JSON.parse(
     readFileSync(
       resolve(
-        repo,
+        applicationRoot,
         "scripts/deploy-integration-baseline-v0.2.0-core-4.2.1.json",
       ),
       "utf8",

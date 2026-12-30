@@ -9,7 +9,9 @@ import {
 } from "./core-upgrade-schema.mjs";
 import {
   CORE_430_ISSUER_SCHEMA_QUERY,
+  CORE_431_SCHEMA_QUERY,
   validateCore430IssuerSchemaResults,
+  validateCore431SchemaResults,
 } from "./core-issuer-schema-guard.mjs";
 
 const API = "https://api.cloudflare.com/client/v4";
@@ -565,6 +567,7 @@ export function createYurumeetCodeOnlyProvider({
   let promotionStarted = false;
   let postUploadIssuerReadStarted = false;
   let postUploadIssuerSafe = false;
+  let preUploadSchemaQuery;
   let acknowledgedVersionId;
   let acknowledgedDeploymentId;
   let uploadedSha256;
@@ -1062,7 +1065,7 @@ export function createYurumeetCodeOnlyProvider({
     const postUpload = uploadStarted;
     if (
       postUpload &&
-      (sql !== CORE_430_ISSUER_SCHEMA_QUERY ||
+      (sql !== preUploadSchemaQuery ||
         !uploadedSha256 ||
         promotionStarted ||
         postUploadIssuerReadStarted)
@@ -1073,7 +1076,8 @@ export function createYurumeetCodeOnlyProvider({
     if (
       sql !== MEDIA_DELETION_SCHEMA_QUERY &&
       sql !== CORE_UPGRADE_SCHEMA_QUERY &&
-      sql !== CORE_430_ISSUER_SCHEMA_QUERY
+      sql !== CORE_430_ISSUER_SCHEMA_QUERY &&
+      sql !== CORE_431_SCHEMA_QUERY
     )
       throw failure(
         "only fixed read-only migration metadata queries are allowed",
@@ -1092,14 +1096,20 @@ export function createYurumeetCodeOnlyProvider({
     if (sql === MEDIA_DELETION_SCHEMA_QUERY) {
       return validateMediaDeletionQueryResults(result);
     }
-    if (sql === CORE_430_ISSUER_SCHEMA_QUERY) {
+    if (sql === CORE_430_ISSUER_SCHEMA_QUERY || sql === CORE_431_SCHEMA_QUERY) {
       try {
-        const proof = validateCore430IssuerSchemaResults(result);
+        const proof =
+          sql === CORE_430_ISSUER_SCHEMA_QUERY
+            ? validateCore430IssuerSchemaResults(result)
+            : validateCore431SchemaResults(result);
         if (postUpload) postUploadIssuerSafe = true;
+        else if (!preUploadSchemaQuery || preUploadSchemaQuery === sql)
+          preUploadSchemaQuery = sql;
+        else throw new Error("release schema mode changed before upload");
         return proof;
       } catch {
         throw failure(
-          "Core 4.3.0 D1 issuer-custody preflight rejected schema metadata",
+          "Core release D1 media/issuer-custody preflight rejected schema metadata",
         );
       }
     }
@@ -1122,6 +1132,10 @@ export function createYurumeetCodeOnlyProvider({
     const hidden = getSnapshot(snapshot);
     if (!equal(expectedConfig, hidden.expectedConfig))
       throw failure("realized config changed since predecessor capture");
+    if (!preUploadSchemaQuery)
+      throw failure(
+        "Worker Version upload lacks a verified D1 media/issuer-custody preflight",
+      );
     if (
       !(bundleBytes instanceof Uint8Array) ||
       bundleBytes.byteLength === 0 ||

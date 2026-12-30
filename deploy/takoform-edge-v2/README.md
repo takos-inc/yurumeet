@@ -22,22 +22,56 @@ Edge `2.0.0` Hosts fetch `Worker/2.0.0` and `SQLiteMigration/2.0.0` manifests an
   - `worker-manifest.json`: `{ "entrypoint": "takos-worker.js", "files": [{ "path", "url", "sha256", "moduleType": "esm" }] }`
   - `schema-manifest.json`: `{ "files": [{ "path": "migrations/...", "url", "sha256" }, ...] }`
 
-Prepare the Worker and all SQL files from the same locked Core release.
-Commit those payloads first. Set `PAYLOAD_COMMIT` to the full 40-character
-Git commit containing those exact bytes. Generate both manifests in a new
-directory outside the checkout.
+GitHub raw hosting uses two immutable commits because the payload commit cannot
+contain descriptors that point to its own hash:
+
+1. Build the Worker and prepare the Worker/SQL payload files. If the payload
+   commit does not exist yet, a raw-GitHub `--publication-inventory` staging
+   pass can use the current source commit as a placeholder. That pass reports
+   payload paths/digests and pending descriptor hashes, withholds every URL and
+   tfvars value, and must not be used for deployment.
+2. Commit only `takos-worker.js` and `migrations/*.sql` as `PAYLOAD_COMMIT` (A).
+   Rerun preparation in a new output directory using A's exact immutable raw
+   URL. The manifests produced now refer to A and the CLI reports that the
+   descriptor commit is still pending.
+3. Copy `worker-manifest.json` and `schema-manifest.json` into the artifact
+   directory and commit them as `DESCRIPTOR_COMMIT` (B). Keep the descriptor
+   contents pinned to A; B is only the URL that serves these two manifests.
+4. Ask for tfvars only after B exists. The CLI verifies B's manifest bytes and
+   every payload byte at A against local Git objects before printing URLs.
+
+For step 2, set `PAYLOAD_COMMIT` to the full 40-character Git commit that
+contains the payload files, and generate in a new directory outside the
+checkout:
 
 ```bash
 scratch="$(mktemp -d)"
 bun scripts/prepare-takoform-edge-v2-artifacts.ts \
   "$scratch/artifacts" \
   "https://raw.githubusercontent.com/takos-inc/yurumeet/${PAYLOAD_COMMIT:?}/deploy/takoform-edge-v2/artifacts/" \
-  --build
+  --publication-inventory
 ```
 
-Compare the generated payloads with the pinned commit. Commit the two
-manifests together, then use their commit and hashes for the defaults in
-`variables.tf`. A shallow checkout needs both commits to verify the bytes.
+Compare each generated payload with A. After the two descriptor files are
+committed as B, emit the final tfvars from another new directory:
+
+```bash
+DESCRIPTOR_COMMIT="<full-40-character-commit-containing-both-manifests>"
+bun scripts/prepare-takoform-edge-v2-artifacts.ts \
+  "$scratch/tfvars" \
+  "https://raw.githubusercontent.com/takos-inc/yurumeet/${PAYLOAD_COMMIT:?}/deploy/takoform-edge-v2/artifacts/" \
+  --tfvars \
+  "--descriptor-commit=${DESCRIPTOR_COMMIT:?}"
+```
+
+The resulting manifest URLs point at B while both manifests continue to pin
+the Worker and every SQL file at A. A shallow checkout needs both commits to
+verify the bytes. Non-GitHub public HTTPS origins retain the existing single
+commit behavior.
+Use `--build` to generate the Worker first, or `--worker-file=<local-path>` to
+prepare an already built Worker explicitly. Build diagnostics go to stderr so
+stdout remains one JSON document. Local verification needs no configured Git
+origin; other raw GitHub owners or artifact paths are rejected.
 Never reuse an old manifest after adding a database migration.
 
 All referenced files (`takos-worker.js` and `migrations/*.sql`) and descriptor manifests (`worker-manifest.json`, `schema-manifest.json`) are committed under `deploy/takoform-edge-v2/artifacts/` so Hosts fetch them over HTTPS with HTTP `200`, zero redirects, and `identity` encoding; override `worker_manifest_url`, `worker_manifest_sha256`, `schema_manifest_url`, and `schema_manifest_sha256` when deploying a custom build.

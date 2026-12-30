@@ -276,6 +276,7 @@ async function probePublisher(mode: string, flag: "--dry-run" | "--execute") {
     "scripts/check-media-deletion-schema.mjs",
     "scripts/core-upgrade-schema.mjs",
     "scripts/core-issuer-schema-guard.mjs",
+    "scripts/core-release-schema-mode.mjs",
     "scripts/yurumeet-code-only-provider.mjs",
     "release.lock.json",
     ".well-known/takosumi.json",

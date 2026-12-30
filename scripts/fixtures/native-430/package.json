@@ -1,0 +1,8 @@
+{
+  "name": "takos-native-schema-fixture",
+  "private": true,
+  "dependencies": {
+    "@takosjp/yurucommu-core": "4.3.0",
+    "@takosjp/yurucommu-api": "4.3.0"
+  }
+}

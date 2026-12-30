@@ -5,12 +5,19 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  CORE_431_CANDIDATE_MIGRATION_SHA256,
+  currentCoreReleaseSchemaMode,
+} from "./core-release-schema-mode.mjs";
 import {
   assertPublicHttpsArtifactUrl,
   EDGE_V2_ARTIFACT_FORM_URLS,
   EDGE_V2_WORKER_ENTRYPOINT,
+  edgeV2GitTfvars,
   edgeV2Migrations,
   prepareTakoformEdgeV2Publication,
+  verifyTakoformEdgeV2GitPublication,
 } from "./prepare-takoform-edge-v2-artifacts.ts";
 
 const schemaPath = new URL(
@@ -127,7 +134,28 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
 
     const schemaManifest = JSON.parse(schemaManifestBytes.toString("utf8"));
     expect(Object.keys(schemaManifest)).toEqual(["files"]);
-    expect(schemaManifest.files.length).toBeGreaterThanOrEqual(30);
+    const mode = currentCoreReleaseSchemaMode(
+      fileURLToPath(new URL("../", import.meta.url)),
+    );
+    const pinnedSchema = await readFile(
+      new URL("schema-manifest.json", edgeArtifactDir),
+    );
+    const pinnedFiles = JSON.parse(pinnedSchema.toString("utf8")).files;
+    expect(pinnedFiles).toHaveLength(40);
+    const suffix =
+      mode === "4.3.1"
+        ? Object.entries(CORE_431_CANDIDATE_MIGRATION_SHA256).map(
+            ([name, digest]) => ({
+              path: "migrations/" + name,
+              url: payloadBase + "migrations/" + name,
+              sha256: digest,
+            }),
+          )
+        : [];
+    // A new candidate must preserve every byte of the previous migration
+    // payloads. A generated manifest cannot change the published reference.
+    expect(schemaManifest.files).toHaveLength(mode === "4.3.0" ? 40 : 42);
+    expect(schemaManifest.files).toEqual([...pinnedFiles, ...suffix]);
     let previousPath = "";
     for (const file of schemaManifest.files) {
       expect(Object.keys(file).sort()).toEqual(["path", "sha256", "url"]);
@@ -146,7 +174,16 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
       new URL("../deploy/takoform-edge-v2/variables.tf", import.meta.url),
       "utf8",
     );
-    expect(variablesTf).toContain(result.tfvars.schema_manifest_sha256);
+    const pinnedDigest = createHash("sha256")
+      .update(pinnedSchema)
+      .digest("hex");
+    expect(variablesTf).toContain(pinnedDigest);
+    if (mode === "4.3.0") {
+      expect(schemaManifestBytes.equals(pinnedSchema)).toBe(true);
+      expect(variablesTf).toContain(result.tfvars.schema_manifest_sha256);
+    } else {
+      expect(result.tfvars.schema_manifest_sha256).not.toBe(pinnedDigest);
+    }
 
     const committedWorkerBytes = await readFile(
       new URL(
@@ -190,6 +227,18 @@ function checkGitBytes(commit: string, file: string, bytes: Buffer) {
   expect(git.stdout.equals(bytes), `payload differs from Git for ${file}`).toBe(
     true,
   );
+}
+
+function gitObject(commit: string, path: string) {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const result = spawnSync("git", ["show", `${commit}:${path}`], {
+    cwd: root,
+    timeout: 10_000,
+    maxBuffer: 20 * 1024 * 1024,
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, `missing Git object ${commit}:${path}`).toBe(0);
+  return result.stdout;
 }
 
 test("checked-in Edge v2 descriptors pin every payload byte to one immutable commit", async () => {
@@ -256,6 +305,180 @@ test("checked-in Edge v2 descriptors pin every payload byte to one immutable com
       createHash("sha256").update(bytes).digest("hex"),
     );
     checkGitBytes(descriptor, file, bytes);
+  }
+});
+
+test("verifies generated payload descriptors across the exact local Git A/B commits", async () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const payloadCommit = "9eb3a2a502b564c11f6b7fd5575c43ff4aa4af25";
+  const descriptorCommit = "79a0e7b9cc1c4c7fad391057e8af1c858d5d7220";
+  const artifacts = "deploy/takoform-edge-v2/artifacts";
+  const payloadBase = `https://raw.githubusercontent.com/takos-inc/yurumeet/${payloadCommit}/${artifacts}/`;
+  const scratch = await mkdtemp(join(tmpdir(), "yurumeet-edge-v2-git-a-b-"));
+  try {
+    const worker = join(scratch, "payload-worker.js");
+    const schema = join(scratch, "payload-schema-bundle.json");
+    const output = join(scratch, "prepared");
+    await writeFile(
+      worker,
+      gitObject(payloadCommit, `${artifacts}/takos-worker.js`),
+    );
+    await writeFile(
+      schema,
+      gitObject(payloadCommit, "deploy/takoform/migrations/schema-bundle.json"),
+    );
+    const prepared = await prepareTakoformEdgeV2Publication(
+      output,
+      payloadBase,
+      pathToFileURL(worker),
+      pathToFileURL(schema),
+    );
+    expect(prepared.files).toHaveLength(43);
+
+    const verified = await verifyTakoformEdgeV2GitPublication({
+      repoRoot: root,
+      payloadCommit,
+      descriptorCommit,
+      outputDirectory: output,
+      files: prepared.files,
+    });
+    expect(verified).toEqual({
+      payloadCommit,
+      descriptorCommit,
+      payloadBase,
+      descriptorBase: `https://raw.githubusercontent.com/takos-inc/yurumeet/${descriptorCommit}/${artifacts}/`,
+    });
+    const tfvars = edgeV2GitTfvars(prepared, descriptorCommit);
+    expect(tfvars).toEqual({
+      worker_manifest_url: `${verified.descriptorBase}worker-manifest.json`,
+      worker_manifest_sha256: prepared.artifacts.worker.sha256,
+      schema_manifest_url: `${verified.descriptorBase}schema-manifest.json`,
+      schema_manifest_sha256: prepared.artifacts.schema.sha256,
+    });
+
+    const workerManifest = JSON.parse(
+      (await readFile(join(output, "worker-manifest.json"))).toString("utf8"),
+    );
+    const schemaManifest = JSON.parse(
+      (await readFile(join(output, "schema-manifest.json"))).toString("utf8"),
+    );
+    expect(workerManifest.files[0].url).toBe(`${payloadBase}takos-worker.js`);
+    expect(
+      schemaManifest.files.every((file: { url: string }) =>
+        file.url.startsWith(payloadBase),
+      ),
+    ).toBe(true);
+
+    expect(() =>
+      verifyTakoformEdgeV2GitPublication({
+        repoRoot: root,
+        payloadCommit,
+        descriptorCommit: payloadCommit,
+        outputDirectory: output,
+        files: prepared.files,
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyTakoformEdgeV2GitPublication({
+        repoRoot: root,
+        payloadCommit: descriptorCommit,
+        descriptorCommit,
+        outputDirectory: output,
+        files: prepared.files,
+      }),
+    ).toThrow();
+    expect(() => edgeV2GitTfvars(prepared, "A".repeat(40))).toThrow();
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("raw GitHub CLI withholds URLs and tfvars until the descriptor commit is verified", async () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const script = join(root, "scripts/prepare-takoform-edge-v2-artifacts.ts");
+  const payloadCommit = "9eb3a2a502b564c11f6b7fd5575c43ff4aa4af25";
+  const base = `https://raw.githubusercontent.com/takos-inc/yurumeet/${payloadCommit}/deploy/takoform-edge-v2/artifacts/`;
+  const scratch = await mkdtemp(
+    join(tmpdir(), "yurumeet-edge-v2-cli-pending-"),
+  );
+  const workerFixture = join(scratch, "synthetic-worker.js");
+  try {
+    const run = (name: string, flags: string[], baseUrl = base) =>
+      spawnSync(
+        "bun",
+        [
+          script,
+          join(scratch, name),
+          baseUrl,
+          `--worker-file=${workerFixture}`,
+          ...flags,
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          timeout: 120_000,
+          maxBuffer: 2 * 1024 * 1024,
+        },
+      );
+    await writeFile(
+      workerFixture,
+      'export default { fetch() { return new Response("ok"); } };\n',
+    );
+    const defaultResult = run("default", []);
+    expect(defaultResult.error).toBeUndefined();
+    expect(defaultResult.status).toBe(0);
+    const defaultOutput = JSON.parse(defaultResult.stdout);
+    expect(defaultOutput.pendingDescriptorCommit.payloadCommit).toBe(
+      payloadCommit,
+    );
+    expect(defaultOutput.pendingDescriptorCommit.workerManifestSha256).toMatch(
+      /^[0-9a-f]{64}$/u,
+    );
+    expect(defaultOutput.pendingDescriptorCommit.schemaManifestSha256).toMatch(
+      /^[0-9a-f]{64}$/u,
+    );
+    expect(defaultOutput).not.toHaveProperty("tfvars");
+    expect(JSON.stringify(defaultOutput)).not.toContain("https://");
+
+    const inventoryResult = run("inventory", ["--publication-inventory"]);
+    expect(inventoryResult.error).toBeUndefined();
+    expect(inventoryResult.status).toBe(0);
+    const inventory = JSON.parse(inventoryResult.stdout);
+    expect(inventory.pendingDescriptorCommit.payloadCommit).toBe(payloadCommit);
+    expect(inventory).not.toHaveProperty("tfvars");
+    expect(JSON.stringify(inventory)).not.toContain("https://");
+
+    const missingDescriptor = run("missing-descriptor", ["--tfvars"]);
+    expect(missingDescriptor.error).toBeUndefined();
+    expect(missingDescriptor.status).not.toBe(0);
+    expect(missingDescriptor.stdout).toBe("");
+    expect(missingDescriptor.stderr).toContain("--descriptor-commit");
+
+    const custom = run(
+      "custom-origin",
+      ["--tfvars"],
+      "https://assets.example.com/yurumeet/releases/",
+    );
+    expect(custom.error).toBeUndefined();
+    expect(custom.status).toBe(0);
+    const customTfvars = JSON.parse(custom.stdout);
+    expect(customTfvars.worker_manifest_url).toBe(
+      "https://assets.example.com/yurumeet/releases/worker-manifest.json",
+    );
+    expect(customTfvars.schema_manifest_url).toBe(
+      "https://assets.example.com/yurumeet/releases/schema-manifest.json",
+    );
+    for (const badBase of [
+      base.replace("takos-inc/yurumeet", "other/yurumeet"),
+      base.replace("deploy/takoform-edge-v2/artifacts/", "other/artifacts/"),
+    ]) {
+      const bad = run("bad-base", [], badBase);
+      expect(bad.status).not.toBe(0);
+      expect(bad.stdout).toBe("");
+      expect(bad.stderr).toContain("exact takos-inc/yurumeet artifact path");
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
   }
 });
 

@@ -17,7 +17,8 @@
 //
 // これら3つが publish するのは **code と静的 asset だけ** です。durable store
 // (D1 DB / KV / R2 MEDIA) は変更しません。Worker publish 前には D1 を SELECT だけで
-// 読み、Core 4.3.0 が必要とする migration 0030–0041 の metadata を確認します。
+// 読み、固定された Core/API に対応する 0030–0041 と 0042/0043 の
+// ledger、media trigger、issuer custody を検査します。
 // ⚠ yurucommu 系の live D1 は `_cf_migrations` 台帳が実態とずれています。
 // `wrangler d1 migrations apply` を絶対に走らせないこと。schema 変更は
 // operator が別途行う手順です。この script は台帳と schema metadata を read-only で確認します。
@@ -57,7 +58,14 @@ import {
   CORE_UPGRADE_MIGRATIONS,
   CORE_UPGRADE_SCHEMA_QUERY,
 } from "./core-upgrade-schema.mjs";
-import { CORE_430_ISSUER_SCHEMA_QUERY } from "./core-issuer-schema-guard.mjs";
+import {
+  CORE_430_ISSUER_SCHEMA_QUERY,
+  CORE_431_SCHEMA_QUERY,
+} from "./core-issuer-schema-guard.mjs";
+import {
+  currentCoreReleaseSchemaMode,
+  requireCodeOnlyWriterBoundary,
+} from "./core-release-schema-mode.mjs";
 import {
   createYurumeetCodeOnlyProvider,
   YurumeetProviderFailure,
@@ -118,6 +126,7 @@ const CONTRACT = {
         "scripts/check-media-deletion-schema.mjs",
         "scripts/core-upgrade-schema.mjs",
         "scripts/core-issuer-schema-guard.mjs",
+        "scripts/core-release-schema-mode.mjs",
       ],
       requiresScripts: ["check", "build:takos-worker", "smoke:postdeploy"],
       requiresTools: ["git", "bun", "node", "wrangler"],
@@ -131,13 +140,13 @@ const CONTRACT = {
       // re-read は CAS ではないため、同時 publisher を避ける operator 協調が必要です。
       triggers: ["authority"],
       obligations: {
-        provenance: `requires the realized YURUMEET_WRANGLER_CONFIG to declare YURUCOMMU_SESSION_HASH_SALT in root secrets.required and pin name=${W.worker} plus an account_id; rejects selected Wrangler environments and non-default Cloudflare endpoints; uses a verified zero-byte --env-file only for Wrangler auth token --json to read existing authentication, never to create permissions; captures the active Deployment and one exact 100% predecessor before ${OWNER_GATE}, refusing split traffic and config/binding drift; refuses dirty or changed source, builds ${W.bundle}, records commit and bundle sha256, and runs fixed read-only D1 metadata queries against the actual predecessor DB requiring migration 0030 structure plus migration 0031–0041 ledger/schema prerequisites and no 0043 issuer-custody table or ledger, without applying migrations or writing schema/data; uploads one Version with strict secret inheritance and every binding explicitly pinned to that predecessor, then rechecks issuer custody on the same D1 before promoting through the fixed Deployment API without resource, Secret, settings or trigger writes.`,
+        provenance: `requires the realized YURUMEET_WRANGLER_CONFIG to declare YURUCOMMU_SESSION_HASH_SALT in root secrets.required and pin name=${W.worker} plus an account_id; rejects selected Wrangler environments and non-default Cloudflare endpoints; uses a verified zero-byte --env-file only for Wrangler auth token --json to read existing authentication, never to create permissions; selects Core/API from matching source, registry lock, installed packages and exact migration sequence/0042–0043 candidate digests, and refuses 4.3.1 in this code-only surface before authentication because a still-serving 4.3.0 predecessor has no trusted writer-stop proof; captures the active Deployment and one exact 100% predecessor before ${OWNER_GATE}, refusing split traffic and config/binding drift; refuses dirty or changed source, builds ${W.bundle}, records commit and bundle sha256; runs fixed read-only D1 metadata queries against the actual predecessor DB requiring migration 0030 structure plus migration 0031–0041 ledger/schema prerequisites; 4.3.0 requires old media triggers and no 0042 media ledger, no 0043 issuer-custody table or ledger; isolated 4.3.1 candidate validation requires complete 0042/0043 schema and ledger, zero retained actors, issuer rows and remote media references, and refuses pre-existing subjects without trusted historical issuer custody; without applying migrations or writing schema/data; uploads one Version with strict secret inheritance and every binding explicitly pinned to that predecessor, then rechecks media and issuer custody on the same D1 before promoting through the fixed Deployment API without resource, Secret, settings or trigger writes.`,
         "post-conditions":
           "checks authoritative uploaded code and complete non-code closure before promotion; runs bun run smoke:postdeploy through the launch URL from TAKOSUMI_CAPSULE_OUTPUTS_FILE with YURUMEET_E2E_SESSION_COOKIE for OIDC-only installations or YURUMEET_E2E_PASSWORD; finally rechecks exact acknowledged Deployment/Version, code and non-code settings plus predecessor availability; local and CI fixtures do not qualify live permission or API behavior",
         reversal:
-          "captures the active Deployment id and complete version/percentage traffic map; prints a credential-free manual POST Deployment API request restoring that map only after both Core 4.3.0 issuer schema checks passed, never Wrangler versions deploy because that command may also patch settings; before using that request re-read the bound D1 for 0043 issuer custody and refuse an old Worker if it exists or is uncertain; reconcile current traffic and review predecessor availability/secret custody before manual recovery; re-read is not an atomic compare-and-swap, so operator serialization is required",
+          "captures the active Deployment id and complete version/percentage traffic map; prints a credential-free manual POST Deployment API request restoring that map only after both Core 4.3.0 media/issuer schema checks passed, never for a 4.3.1 database whose predecessor may be old; never Wrangler versions deploy because that command may also patch settings; before any manual recovery re-read the bound D1 and verify exact predecessor artifact identity against its media and issuer schema; reconcile current traffic and review predecessor availability/secret custody; re-read is not an atomic compare-and-swap, so operator serialization is required",
         "failure-handling":
-          "invalid target/environment/endpoint/empty-env-file/session-salt config blocks before authentication or gate work; malformed active state, missing/invalid migration 0030–0041 metadata prerequisites, or present/uncertain 0043 issuer custody blocks before Version upload or Deployment promotion; prints bounded credential-masked provider code/messages, never raw authentication or binding bodies; PRE_UPLOAD_FAILURE before upload, monotonic indeterminate recovery after any attempted Version or Deployment write, with full prior traffic map and a conditional rollbackRequest; no automatic retry or rollback",
+          "invalid target/environment/endpoint/empty-env-file/session-salt config or 4.3.1 without trusted prior-writer stop proof blocks before authentication or gate work; malformed active state, missing/invalid migration 0030–0041 metadata prerequisites, 0042 media or 0043 issuer mismatch, or uncertain prior issuer custody blocks before Version upload or Deployment promotion; prints bounded credential-masked provider code/messages, never raw authentication or binding bodies; PRE_UPLOAD_FAILURE before upload, monotonic indeterminate recovery after any attempted Version or Deployment write, with full prior traffic map and a conditional rollbackRequest for 4.3.0 only; no automatic retry or rollback",
         "independent-review":
           "review exact source/native/CI evidence and API contracts for strict secret inheritance with explicit predecessor version_id, actual DB authority, code/non-code readbacks, authentication-output suppression, fixed target, no auxiliary mutations and full recovery state; metadata proves the active Worker binding declaration, not the secret value or entropy; existing secrets remain credential-owner custody and must not rotate",
       },
@@ -975,7 +984,7 @@ function rollbackRequest(trafficMap) {
   };
 }
 let phase = "PRE_UPLOAD_FAILURE";
-let snapshot, commit, bundleDigest, versionId, deploymentId;
+let snapshot, commit, bundleDigest, versionId, deploymentId, releaseMode;
 let postConditions = "NOT_RUN";
 let authentication;
 let issuerSchemaSafe = false;
@@ -1023,11 +1032,11 @@ function recoveryRecord(status, fallback) {
           },
           predecessorVersionId: prior.predecessorVersionId,
           closureDigest: prior.closureDigest,
-          ...(issuerSchemaSafe
+          ...(issuerSchemaSafe && releaseMode === "4.3.0"
             ? { rollbackRequest: rollbackRequest(prior.trafficMap) }
             : {}),
           rollbackPrerequisite:
-            "Before restoring a Core 4.3.0 Worker, recheck the bound D1 issuer-custody schema and ledger; if 0043 is present or uncertain, use a matching newer Worker or forward repair.",
+            "Before restoring any predecessor Worker, recheck its exact Core/API artifact identity against the bound D1 media and issuer schema; 4.3.0 cannot return after 0042/0043. If identity or custody is uncertain, repair forward.",
         }
       : {}),
     versionId: versionId ?? fallback?.versionId,
@@ -1047,6 +1056,8 @@ try {
   requireReviewedSource();
   commit = git("rev-parse", "HEAD");
   process.stdout.write(`source ${commit}\n`);
+  releaseMode = currentCoreReleaseSchemaMode(repo);
+  requireCodeOnlyWriterBoundary(releaseMode);
   authentication = readExistingWranglerAuthentication();
   const provider = createYurumeetCodeOnlyProvider({
     accountId: realizedWorkerConfig.account_id,
@@ -1062,6 +1073,9 @@ try {
   );
   process.stdout.write(`\n==> ${OWNER_GATE}\n`);
   execFileSync("bun", ["run", "check"], { cwd: repo, stdio: "inherit" });
+  if (currentCoreReleaseSchemaMode(repo) !== releaseMode)
+    throw new Error("Core/API dependency changed during qualification");
+  process.stdout.write(`Core/API schema release ${releaseMode}\n`);
   process.stdout.write(`\n==> bun run build:takos-worker\n`);
   execFileSync(W.build[0], W.build.slice(1), { cwd: repo, stdio: "inherit" });
   const bundleBytes = readFileSync(resolve(repo, W.bundle));
@@ -1093,22 +1107,32 @@ try {
     );
   }
   process.stdout.write(`D1 schema preflight ${upgrade.scope}\n`);
+  const releaseSchemaQuery =
+    releaseMode === "4.3.0"
+      ? CORE_430_ISSUER_SCHEMA_QUERY
+      : CORE_431_SCHEMA_QUERY;
   const issuer = await provider.queryReadonlySchema(
     snapshot.activeDatabaseId,
-    CORE_430_ISSUER_SCHEMA_QUERY,
+    releaseSchemaQuery,
   );
   if (
-    issuer?.kind !== "yurumeet.core-430-issuer-schema@v1" ||
-    issuer.safeForCore430 !== true
+    (releaseMode === "4.3.0" &&
+      (issuer?.kind !== "yurumeet.core-430-issuer-schema@v1" ||
+        issuer.safeForCore430 !== true)) ||
+    (releaseMode === "4.3.1" &&
+      (issuer?.kind !== "yurumeet.core-431-schema@v1" ||
+        issuer.safeForCore431Fresh !== true))
   ) {
     throw new Error(
-      "Worker provider returned invalid Core 4.3.0 issuer-custody preflight proof",
+      `Worker provider returned invalid Core ${releaseMode} media/issuer-custody preflight proof`,
     );
   }
   process.stdout.write(
-    "D1 schema preflight Core 4.3.0 issuer custody absent\n",
+    `D1 schema preflight Core ${releaseMode} media and issuer custody\n`,
   );
   requireReviewedSource();
+  if (currentCoreReleaseSchemaMode(repo) !== releaseMode)
+    throw new Error("Core/API dependency changed before Worker Version upload");
   requireStableDeployConfig("Worker Version upload");
   requireEmptyWranglerEnvFile("Worker Version upload");
   const uploaded = await provider.uploadCodeOnly({
@@ -1122,24 +1146,32 @@ try {
   if (uploaded.sha256 !== bundleDigest)
     throw new Error("uploaded Worker digest differs from reviewed bytes");
   requireReviewedSource();
+  if (currentCoreReleaseSchemaMode(repo) !== releaseMode)
+    throw new Error("Core/API dependency changed before Deployment promotion");
   requireStableDeployConfig("Deployment promotion");
   requireEmptyWranglerEnvFile("Deployment promotion");
   // A schema writer may have run while this Version was uploading. A failed
   // final read must neither switch traffic nor offer the older Worker back.
   const finalIssuer = await provider.queryReadonlySchema(
     snapshot.activeDatabaseId,
-    CORE_430_ISSUER_SCHEMA_QUERY,
+    releaseSchemaQuery,
   );
   if (
-    finalIssuer?.kind !== "yurumeet.core-430-issuer-schema@v1" ||
-    finalIssuer.safeForCore430 !== true
+    (releaseMode === "4.3.0" &&
+      (finalIssuer?.kind !== "yurumeet.core-430-issuer-schema@v1" ||
+        finalIssuer.safeForCore430 !== true)) ||
+    (releaseMode === "4.3.1" &&
+      (finalIssuer?.kind !== "yurumeet.core-431-schema@v1" ||
+        finalIssuer.safeForCore431Fresh !== true))
   ) {
     throw new Error(
-      "Worker provider returned invalid final Core 4.3.0 issuer-custody proof",
+      `Worker provider returned invalid final Core ${releaseMode} media/issuer-custody proof`,
     );
   }
   issuerSchemaSafe = true;
-  process.stdout.write("D1 schema recheck Core 4.3.0 issuer custody absent\n");
+  process.stdout.write(
+    `D1 schema recheck Core ${releaseMode} media and issuer custody\n`,
+  );
   const promoted = await provider.promote({
     snapshot,
     versionId,

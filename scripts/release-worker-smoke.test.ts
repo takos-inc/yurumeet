@@ -13,6 +13,7 @@ import {
   bindingTestPersistence,
   newBindingTestDirectory,
 } from "./binding-test-scratch.ts";
+import { currentCoreReleaseSchemaMode } from "./core-release-schema-mode.mjs";
 import { PRODUCT_WIRE_IDENTITY } from "../src/product-identity.ts";
 import {
   assertClosedD1SeedUnchanged,
@@ -30,9 +31,15 @@ import type {
 } from "./release-storage-restore.mjs";
 
 const repo = new URL("../", import.meta.url).pathname;
+const coreVersion = currentCoreReleaseSchemaMode(repo);
+const expectedMigrationCount = coreVersion === "4.3.0" ? 40 : 42;
+const expectedSchemaHash =
+  coreVersion === "4.3.0"
+    ? "d466743c90ee8cfd34432ed3318c9b6f57030ae6121b348a7f98cd524181bc7b"
+    : "771c4e64109b641cb269192687fd187550a79fcf752e59f3c2bfa2f0ff45987d";
 const temporaryDirectories: string[] = [];
 const smokeChildDeadlineMs = 30_000;
-// The normal smoke prepares one closed 40-migration D1 seed and runs five
+// The normal smoke prepares one closed D1 seed and runs five
 // native stages. Let its 120s supervisor finish process-group termination and
 // pipe draining before the outer Bun timeout.
 const qualifyingSmokeChildDeadlineMs = 120_000 + 5_000;
@@ -262,7 +269,7 @@ async function syntheticClosedD1SeedFixture() {
     d1Path: paths.d1,
     databaseId: "yurumeet-d1-seed-test-id",
     schemaSha256,
-    migrationCount: 40,
+    migrationCount: expectedMigrationCount,
     schemaFingerprintSha256: zeroDigest,
     relationshipsFingerprintSha256: zeroDigest,
     dataFingerprintSha256: zeroDigest,
@@ -300,8 +307,26 @@ test("release probes allocate independent stores without moving the supervisor o
 });
 
 describe("closed D1 schema seed", () => {
+  test("pins the exact migration bundle to the installed Core/API pair", () => {
+    const bytes = readFileSync(
+      join(repo, "deploy/takoform/migrations/schema-bundle.json"),
+    );
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+      expectedSchemaHash,
+    );
+    expect(JSON.parse(bytes.toString("utf8")).entries).toHaveLength(
+      expectedMigrationCount,
+    );
+  });
+
   test("clones a closed D1 seed byte-identically and isolates clone mutations", async () => {
     const { directory, seed } = await syntheticClosedD1SeedFixture();
+    expect(() =>
+      assertClosedD1SeedUnchanged({
+        ...seed,
+        migrationCount: expectedMigrationCount === 40 ? 42 : 40,
+      }),
+    ).toThrow("d1-seed-invalid");
     const first = cloneClosedD1Seed(seed, join(directory, "clone-1"));
     const second = cloneClosedD1Seed(seed, join(directory, "clone-2"));
     expect(first.databaseId).toBe(seed.databaseId);
@@ -399,7 +424,7 @@ describe("closed D1 schema seed", () => {
     ).toThrow("d1-seed-invalid");
   });
 
-  test("builds a checkpointed 40-migration closed D1 seed under Node, isolates clones, and rejects tampered fingerprints", async () => {
+  test("builds a checkpointed closed D1 seed under Node, isolates clones, and rejects tampered fingerprints", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "yurumeet-d1-seed-native-test-"),
     );
@@ -588,7 +613,7 @@ try {
       throw new Error(`D1 seed probe failed: ${result.stderr.toString()}`);
     }
     expect(JSON.parse(result.stdout.toString())).toEqual({
-      migrationCount: 40,
+      migrationCount: expectedMigrationCount,
       fileCount: expect.any(Number),
       hasWalSidecars: false,
       disposedRemovedRoot: true,
@@ -678,7 +703,7 @@ function countedBatchedSqliteAdapter(database: Database) {
 }
 
 describe("complete application D1 snapshot", () => {
-  test("batches the complete 40-migration schema with serial-equivalent fingerprints and bounded calls", async () => {
+  test("batches the complete schema with serial-equivalent fingerprints and bounded calls", async () => {
     const { database, adapter } = await applicationDatabaseFixture(true);
     try {
       database.exec("CREATE TABLE restore_batch_probe (value BLOB)");
@@ -1065,7 +1090,7 @@ describe("release Worker smoke", () => {
         artifactSha256: `sha256:${createHash("sha256")
           .update(await Bun.file(artifactPath).bytes())
           .digest("hex")}`,
-        migrationCount: 40,
+        migrationCount: expectedMigrationCount,
         tableCoverage: {
           applicationTableCount: expect.any(Number),
           snapshottedTables: expect.arrayContaining([
@@ -1097,7 +1122,7 @@ describe("release Worker smoke", () => {
         artifactSha256: `sha256:${createHash("sha256")
           .update(await Bun.file(artifactPath).bytes())
           .digest("hex")}`,
-        migrationCount: 40,
+        migrationCount: expectedMigrationCount,
         tableCoverage: {
           applicationTableCount: expect.any(Number),
           snapshottedTables: expect.arrayContaining([

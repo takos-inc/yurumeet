@@ -10,6 +10,7 @@ const modulePath: string = "./release-historical-update.mjs";
 const {
   candidateIssuerMigration,
   canonicalProjectionSqlValue,
+  selectCandidateCorePins,
   validateHistoricalLedgerRows,
   validatePushDefinitions,
   verifyPinnedFixtureFile,
@@ -20,6 +21,12 @@ const { createSyntheticRestoreIssuer } = await import(issuerModulePath);
 const pins = JSON.parse(
   readFileSync(
     new URL("./historical-v012-fixture.json", import.meta.url),
+    "utf8",
+  ),
+);
+const candidate431Pins = JSON.parse(
+  readFileSync(
+    new URL("./historical-v012-431-candidate.json", import.meta.url),
     "utf8",
   ),
 );
@@ -228,6 +235,108 @@ describe("synthetic historical OIDC issuer admission", () => {
         ]),
       ),
     ).toThrow("candidate-ambiguous-issuer-migrations");
+  });
+
+  test("selects only a matching, checked Core/API lock and exact 4.3.1 candidate pins", () => {
+    const select = (
+      core: string,
+      api = core,
+      lockedCore = core,
+      lockedApi = api,
+      releaseCheck: { ok: boolean; blockers: string[] } = {
+        ok: true,
+        blockers: [],
+      },
+      candidate = candidate431Pins,
+      declaredCoreSpec = `^${core}`,
+      declaredApiSpec = `^${api}`,
+      lockedCoreSpec = declaredCoreSpec,
+      lockedApiSpec = declaredApiSpec,
+    ) =>
+      selectCandidateCorePins({
+        releaseCheck,
+        declaredCoreSpec,
+        declaredApiSpec,
+        lockedCoreSpec,
+        lockedApiSpec,
+        installedCoreVersion: core,
+        installedApiVersion: api,
+        lockedCoreVersion: lockedCore,
+        lockedApiVersion: lockedApi,
+        candidate431: candidate,
+      });
+
+    expect(select("4.3.0")).toEqual(pins.candidateCore);
+    const candidate = select("4.3.1");
+    expect(candidate).toMatchObject({
+      version: "4.3.1",
+      migrationCount: 42,
+      runnerSha256:
+        "f2141dc3c1e1349e7569a59b11c0e433b3bad2a26f8af867d4018d7bc7e7e3b8",
+      migrationSqlResultSha256:
+        "7d3c9c5f428a58ec8479fd60897392e49cddfa38899b394a63f318f0fc64f838",
+    });
+    expect(candidate.migrations).toHaveLength(42);
+    expect(candidate.migrations.slice(-2)).toEqual(candidate431Pins.migrations);
+
+    expect(() => select("4.3.1", "4.3.0")).toThrow(
+      "candidate-core-api-lock-mismatch",
+    );
+    expect(() => select("4.3.1", "4.3.1", "4.3.0")).toThrow(
+      "candidate-core-api-lock-mismatch",
+    );
+    expect(() =>
+      select(
+        "4.3.1",
+        "4.3.1",
+        "4.3.1",
+        "4.3.1",
+        { ok: true, blockers: [] },
+        candidate431Pins,
+        "^4.3.1",
+        "^4.3.1",
+        "^4.3.0",
+        "^4.3.1",
+      ),
+    ).toThrow("candidate-core-workspace-lock-mismatch");
+    expect(() =>
+      select("4.3.1", "4.3.1", "4.3.1", "4.3.1", {
+        ok: false,
+        blockers: ["core_api.release_mismatch"],
+      }),
+    ).toThrow("candidate-core-release-check");
+    expect(() => select("4.3.2")).toThrow("candidate-core-supported-release");
+
+    for (const mutate of [
+      (copy: typeof candidate431Pins) => {
+        copy.runnerSha256 = "0".repeat(64);
+      },
+      (copy: typeof candidate431Pins) => {
+        copy.migrationSqlResultSha256 = "0".repeat(64);
+      },
+      (copy: typeof candidate431Pins) => {
+        copy.migrations[0].sha256 = "0".repeat(64);
+      },
+      (copy: typeof candidate431Pins) => {
+        copy.migrations.pop();
+      },
+    ]) {
+      const changed = structuredClone(candidate431Pins);
+      mutate(changed);
+      expect(() =>
+        select(
+          "4.3.1",
+          "4.3.1",
+          "4.3.1",
+          "4.3.1",
+          {
+            ok: true,
+            blockers: [],
+          },
+          changed,
+        ),
+      ).toThrow("candidate-core-431-pins");
+    }
   });
 
   test("retains the current restore owner-pin default and permits the old namespaced pin", async () => {

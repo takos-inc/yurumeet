@@ -9,7 +9,9 @@ import {
 import { metadataRows } from "./core-upgrade-fixture.ts";
 import {
   CORE_430_ISSUER_SCHEMA_QUERY,
+  CORE_431_SCHEMA_QUERY,
   validateCore430IssuerSchemaResults,
+  validateCore431SchemaResults,
 } from "./core-issuer-schema-guard.mjs";
 
 function response(rows: unknown[], meta: Record<string, unknown> = {}) {
@@ -179,6 +181,129 @@ describe("Core 4.3.0 D1 upgrade readiness", () => {
   });
 });
 
+describe("Core 4.3.1 candidate schema and fresh issuer custody", () => {
+  const newInsert = `CREATE TRIGGER media_staged_objects_insert AFTER INSERT ON objects
+WHEN NEW.is_local = 1
+BEGIN
+  INSERT INTO media_staged_source_inputs(source_kind,source_id,payload,is_json)
+    VALUES('object',NEW.ap_id,coalesce(NEW.attachments_json,'[]'),1);
+END`;
+  const newUpdate = `CREATE TRIGGER media_staged_objects_update AFTER UPDATE OF ap_id,attachments_json,is_local ON objects
+WHEN NEW.ap_id IS NOT OLD.ap_id
+  OR NEW.attachments_json IS NOT OLD.attachments_json
+  OR NEW.is_local IS NOT OLD.is_local
+BEGIN
+  DELETE FROM media_staged_references WHERE source_kind='object' AND source_id=OLD.ap_id;
+  DELETE FROM media_staged_ambiguity WHERE source_kind='object' AND source_id=OLD.ap_id;
+  INSERT INTO media_staged_source_inputs(source_kind,source_id,payload,is_json)
+    SELECT 'object',NEW.ap_id,coalesce(NEW.attachments_json,'[]'),1
+    WHERE NEW.is_local = 1;
+END`;
+  const issuerTable = `CREATE TABLE takosumi_oidc_issuer (
+  slot INTEGER PRIMARY KEY CHECK (slot = 1),
+  issuer TEXT NOT NULL CHECK (length(issuer) BETWEEN 1 AND 2048)
+)`;
+  const candidate = (): Array<{
+    kind: string;
+    name: string;
+    detail: string;
+  }> => [
+    ...(metadataRows({}, CORE_430_ISSUER_SCHEMA_QUERY).map((row) => ({
+      ...row,
+      detail:
+        row.name === "media_staged_objects_insert"
+          ? newInsert
+          : row.name === "media_staged_objects_update"
+            ? newUpdate
+            : row.detail,
+    })) as Array<{ kind: string; name: string; detail: string }>),
+    {
+      kind: "migration",
+      name: "0042_scoped_media_staged_references.sql",
+      detail: "",
+    },
+    { kind: "migration", name: "0043_takosumi_oidc_issuer.sql", detail: "" },
+    { kind: "schema", name: "takosumi_oidc_issuer", detail: issuerTable },
+    { kind: "actor", name: "all", detail: "0" },
+    { kind: "subject", name: "takosumi", detail: "0" },
+    { kind: "issuer-row", name: "slot", detail: "0" },
+    { kind: "remote-media", name: "references", detail: "0" },
+    { kind: "remote-media", name: "ambiguity", detail: "0" },
+  ];
+  const result = (rows: unknown[], meta: Record<string, unknown> = {}) => [
+    { success: true, results: rows, meta },
+  ];
+
+  test("uses a fixed read-only query and accepts only the complete fresh 0042/0043 shape", () => {
+    expect(CORE_431_SCHEMA_QUERY).toContain("yurucommu_migrations");
+    expect(CORE_431_SCHEMA_QUERY).toContain("takosumi_oidc_issuer");
+    expect(CORE_431_SCHEMA_QUERY).toContain("takos_user_id");
+    expect(CORE_431_SCHEMA_QUERY).not.toContain("_cf_migrations");
+    expect(CORE_431_SCHEMA_QUERY).not.toMatch(
+      /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b/iu,
+    );
+    expect(validateCore431SchemaResults(result(candidate()))).toEqual({
+      kind: "yurumeet.core-431-schema@v1",
+      safeForCore431Fresh: true,
+    });
+  });
+
+  test("rejects incomplete ledger/schema, prior subjects, remote references and uncertain readback", () => {
+    const rows = candidate();
+    for (const row of rows) {
+      expect(() =>
+        validateCore431SchemaResults(
+          result(rows.filter((item) => item !== row)),
+        ),
+      ).toThrow(/4\.3\.1/);
+    }
+    expect(() =>
+      validateCore431SchemaResults(
+        result([
+          ...rows,
+          {
+            kind: "migration",
+            name: "0042_takosumi_oidc_issuer.sql",
+            detail: "",
+          },
+        ]),
+      ),
+    ).toThrow(/4\.3\.1/);
+    for (const name of ["all", "takosumi", "slot", "references", "ambiguity"]) {
+      expect(() =>
+        validateCore431SchemaResults(
+          result(
+            rows.map((row) =>
+              row.name === name ? { ...row, detail: "1" } : row,
+            ),
+          ),
+        ),
+      ).toThrow(/4\.3\.1/);
+    }
+    expect(() =>
+      validateCore431SchemaResults(
+        result(
+          rows.map((row) =>
+            row.name === "media_staged_objects_insert"
+              ? {
+                  ...row,
+                  detail: String(row.detail).replace("'object'", "'OBJECT'"),
+                }
+              : row,
+          ),
+        ),
+      ),
+    ).toThrow(/4\.3\.1/);
+    expect(() =>
+      validateCore431SchemaResults(result(rows, { rows_written: 1 })),
+    ).toThrow(/4\.3\.1/);
+    expect(() => validateCore431SchemaResults(null)).toThrow(/4\.3\.1/);
+    expect(() =>
+      validateCore431SchemaResults(result([...rows, ...rows])),
+    ).toThrow(/4\.3\.1/);
+  });
+});
+
 describe("Core 4.3.0 issuer custody exclusion", () => {
   const result = (rows: unknown[], meta: Record<string, unknown> = {}) => [
     { success: true, results: rows, meta },
@@ -194,44 +319,73 @@ describe("Core 4.3.0 issuer custody exclusion", () => {
     expect(CORE_430_ISSUER_SCHEMA_QUERY).not.toMatch(
       /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b/iu,
     );
-    const db = new Database(":memory:");
-    try {
-      db.exec("CREATE TABLE yurucommu_migrations (name TEXT PRIMARY KEY)");
-      const read = () => result(db.query(CORE_430_ISSUER_SCHEMA_QUERY).all());
-      expect(validateCore430IssuerSchemaResults(read())).toEqual({
-        kind: "yurumeet.core-430-issuer-schema@v1",
-        safeForCore430: true,
-      });
-      db.exec(
-        "CREATE TABLE takosumi_oidc_issuer (slot INTEGER PRIMARY KEY CHECK(slot=1), issuer TEXT NOT NULL)",
-      );
-      expect(() => validateCore430IssuerSchemaResults(read())).toThrow(
-        /issuer custody/,
-      );
-      db.exec("DROP TABLE takosumi_oidc_issuer");
-      db.exec(
-        "CREATE TABLE TAKOSUMI_OIDC_ISSUER (slot INTEGER PRIMARY KEY, issuer TEXT NOT NULL)",
-      );
-      expect(() => validateCore430IssuerSchemaResults(read())).toThrow(
-        /issuer custody/,
-      );
-      db.exec("DROP TABLE TAKOSUMI_OIDC_ISSUER");
-      db.exec(
-        "INSERT INTO yurucommu_migrations VALUES ('0043_TAKOSUMI_OIDC_ISSUER.SQL')",
-      );
-      expect(() => validateCore430IssuerSchemaResults(read())).toThrow(
-        /issuer custody/,
-      );
-      db.exec("DELETE FROM yurucommu_migrations");
-      db.exec(
-        "INSERT INTO yurucommu_migrations VALUES ('0042_TAKOSUMI_OIDC_ISSUER.SQL')",
-      );
-      expect(() => validateCore430IssuerSchemaResults(read())).toThrow(
-        /issuer custody/,
-      );
-    } finally {
-      db.close();
+    const rows = metadataRows({}, CORE_430_ISSUER_SCHEMA_QUERY);
+    expect(validateCore430IssuerSchemaResults(result(rows))).toEqual({
+      kind: "yurumeet.core-430-issuer-schema@v1",
+      safeForCore430: true,
+    });
+    for (const name of [
+      "0042_scoped_media_staged_references.sql",
+      "0042_takosumi_oidc_issuer.sql",
+      "0043_takosumi_oidc_issuer.sql",
+    ]) {
+      expect(() =>
+        validateCore430IssuerSchemaResults(
+          result([...rows, { kind: "migration", name, detail: "" }]),
+        ),
+      ).toThrow(/issuer custody/);
     }
+    expect(() =>
+      validateCore430IssuerSchemaResults(
+        result([
+          ...rows,
+          {
+            kind: "schema",
+            name: "TAKOSUMI_OIDC_ISSUER",
+            detail: "CREATE TABLE x",
+          },
+        ]),
+      ),
+    ).toThrow(/issuer custody/);
+  });
+
+  test("rejects missing, changed or partially applied 0042 media triggers without a ledger", () => {
+    const rows = metadataRows({}, CORE_430_ISSUER_SCHEMA_QUERY);
+    for (const name of [
+      "media_staged_objects_insert",
+      "media_staged_objects_update",
+    ]) {
+      expect(() =>
+        validateCore430IssuerSchemaResults(
+          result(rows.filter((row) => row.name !== name)),
+        ),
+      ).toThrow(/issuer custody/);
+      expect(() =>
+        validateCore430IssuerSchemaResults(
+          result(
+            rows.map((row) =>
+              row.name === name
+                ? { ...row, detail: `${row.detail} WHEN NEW.is_local = 1` }
+                : row,
+            ),
+          ),
+        ),
+      ).toThrow(/issuer custody/);
+    }
+    expect(() =>
+      validateCore430IssuerSchemaResults(
+        result(
+          rows.map((row) =>
+            row.name === "media_staged_objects_insert"
+              ? {
+                  ...row,
+                  detail: String(row.detail).replace("'object'", "'OBJECT'"),
+                }
+              : row,
+          ),
+        ),
+      ),
+    ).toThrow(/issuer custody/);
   });
 
   test("unknown, partial, or write-reported readback cannot authorize old code", () => {

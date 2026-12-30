@@ -1,0 +1,15 @@
+export const CORE_431_CANDIDATE_MIGRATION_SHA256: Record<string, string>;
+
+export function selectCoreReleaseSchemaMode(input: {
+  packageJson: { dependencies?: Record<string, string> };
+  lock: {
+    workspaces?: Record<string, { dependencies?: Record<string, string> }>;
+    packages?: Record<string, [string, string, unknown, string]>;
+  };
+  installed: Record<string, string | undefined>;
+  migrations: string[];
+  migrationDigests?: Record<string, string>;
+}): "4.3.0" | "4.3.1";
+
+export function currentCoreReleaseSchemaMode(repo: string): "4.3.0" | "4.3.1";
+export function requireCodeOnlyWriterBoundary(mode: "4.3.0" | "4.3.1"): void;

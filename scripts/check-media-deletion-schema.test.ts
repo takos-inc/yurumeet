@@ -5,12 +5,14 @@ import {
   copyFile,
   mkdtemp,
   mkdir,
+  readdir,
   readFile,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   MEDIA_DELETION_SCHEMA_QUERY,
@@ -26,8 +28,17 @@ import {
   CORE_430_ISSUER_SCHEMA_QUERY,
   validateCore430IssuerSchemaResults,
 } from "./core-issuer-schema-guard.mjs";
+import { verifiedCore430BundleEntries } from "./core-upgrade-fixture.ts";
+import { native430Fixture } from "./native-430-fixture.ts";
+import { currentCoreReleaseSchemaMode } from "./core-release-schema-mode.mjs";
 
 const repo = new URL("../", import.meta.url);
+// File-scoped afterAll can remove the first importer's temporary directory
+// while Bun still caches the module. Own the files this suite needs on disk.
+const native430FixtureRoot = await native430Fixture(fileURLToPath(repo));
+const installedCoreReleaseMode = currentCoreReleaseSchemaMode(
+  fileURLToPath(repo),
+);
 const dbId = "00000000-0000-4000-8000-000000000001";
 const accountId = "a1234567890123456789012345678901";
 const defaultApiBaseUrl = "https://api.cloudflare.com/client/v4";
@@ -485,38 +496,30 @@ const fixtureConfig = JSON.stringify({
   },
 });
 
-// Use the product's checked-in SQL to model the metadata returned by the
-// second, read-only D1 preflight. The isolated deploy never reaches a real D1.
+// Use the exact historical Core 4.3.0 SQL for the second, read-only D1
+// preflight. The isolated deploy never reaches a real D1.
 async function checkedInCoreMetadataRows() {
-  const bundle = JSON.parse(
-    await readFile(
-      new URL(
-        "../deploy/takoform/migrations/schema-bundle.json",
-        import.meta.url,
-      ),
-      "utf8",
-    ),
-  ) as { entries: Array<{ name: string; sql: string }> };
+  const bundleEntries = verifiedCore430BundleEntries();
   const db = new Database(":memory:");
   try {
     if (
-      bundle.entries.length !== 40 ||
-      bundle.entries[0]?.name !== "0001_init.sql"
+      bundleEntries.length !== 40 ||
+      bundleEntries[0]?.name !== "0001_init.sql"
     ) {
       throw new Error(
-        "entrypoint fixture needs the checked-in 40-migration bundle",
+        "entrypoint fixture needs the pinned historical Core 4.3.0 bundle",
       );
     }
-    db.exec(bundle.entries[0].sql);
+    db.exec(bundleEntries[0].sql);
     db.exec("PRAGMA foreign_keys = ON");
-    for (const entry of bundle.entries.slice(1)) {
+    for (const entry of bundleEntries.slice(1)) {
       db.transaction(() => db.exec(entry.sql)).immediate();
     }
     db.exec(
       "CREATE TABLE IF NOT EXISTS yurucommu_migrations (name TEXT PRIMARY KEY, applied_at TEXT)",
     );
     for (const name of CORE_UPGRADE_MIGRATIONS) {
-      if (!bundle.entries.some((entry) => entry.name === name)) {
+      if (!bundleEntries.some((entry) => entry.name === name)) {
         throw new Error(`checked-in schema bundle omits ${name}`);
       }
       db.query(
@@ -582,6 +585,8 @@ async function createIsolatedDeployFixture(
       | "table"
       | "ledger"
       | "candidate-ledger"
+      | "media-ledger"
+      | "partial-media"
       | "denied"
       | "write-reported"
       | "malformed";
@@ -590,6 +595,8 @@ async function createIsolatedDeployFixture(
       | "table"
       | "ledger"
       | "candidate-ledger"
+      | "media-ledger"
+      | "partial-media"
       | "denied"
       | "write-reported"
       | "malformed";
@@ -597,6 +604,7 @@ async function createIsolatedDeployFixture(
     deploymentPostMode?: "valid" | "denied" | "lost-ack";
     smokeError?: boolean;
     mutateConfigOnQuery?: boolean;
+    candidateRelease?: boolean;
   } = {},
 ) {
   const root = await mkdtemp(
@@ -620,12 +628,76 @@ async function createIsolatedDeployFixture(
     "check-media-deletion-schema.mjs",
     "core-upgrade-schema.mjs",
     "core-issuer-schema-guard.mjs",
+    "core-release-schema-mode.mjs",
     "release-artifact-manifest.mjs",
     "release-identity.mjs",
     "yurumeet-code-only-provider.mjs",
     "worker-publish-empty.env.example",
   ])
     await copyFile(new URL("./" + file, import.meta.url), join(scripts, file));
+
+  const releaseFixtureRoot = options.candidateRelease
+    ? fileURLToPath(repo)
+    : native430FixtureRoot;
+  // The entrypoint derives the release from the real source/registry lock and
+  // installed package inputs; this fixture never claims a version through an
+  // environment flag.
+  if (!options.candidateRelease) {
+    const historicalPackageJson = JSON.parse(
+      await readFile(join(native430FixtureRoot, "package.json"), "utf8"),
+    );
+    for (const name of ["yurucommu-core", "yurucommu-api"])
+      historicalPackageJson.dependencies[`@takosjp/${name}`] = "^4.3.0";
+    await writeFile(
+      join(root, "package.json"),
+      JSON.stringify(historicalPackageJson, null, 2) + "\n",
+      "utf8",
+    );
+    const historicalLock = Bun.JSONC.parse(
+      await readFile(join(native430FixtureRoot, "bun.lock"), "utf8"),
+    ) as {
+      workspaces: Record<string, { dependencies: Record<string, string> }>;
+    };
+    for (const name of ["yurucommu-core", "yurucommu-api"])
+      historicalLock.workspaces[""].dependencies[`@takosjp/${name}`] = "^4.3.0";
+    await writeFile(
+      join(root, "bun.lock"),
+      JSON.stringify(historicalLock, null, 2) + "\n",
+      "utf8",
+    );
+  } else {
+    for (const name of ["package.json", "bun.lock"])
+      await copyFile(join(releaseFixtureRoot, name), join(root, name));
+  }
+  for (const name of ["yurucommu-core", "yurucommu-api"]) {
+    const packageRoot = join(root, "node_modules", "@takosjp", name);
+    await mkdir(packageRoot, { recursive: true });
+    await copyFile(
+      join(releaseFixtureRoot, "node_modules/@takosjp", name, "package.json"),
+      join(packageRoot, "package.json"),
+    );
+  }
+  const migrationsRoot = join(
+    root,
+    "node_modules",
+    "@takosjp",
+    "yurucommu-core",
+    "migrations",
+  );
+  await mkdir(migrationsRoot, { recursive: true });
+  for (const name of await readdir(
+    join(releaseFixtureRoot, "node_modules/@takosjp/yurucommu-core/migrations"),
+  )) {
+    if (!/^\d{4}_.+\.sql$/u.test(name)) continue;
+    await copyFile(
+      join(
+        releaseFixtureRoot,
+        "node_modules/@takosjp/yurucommu-core/migrations",
+        name,
+      ),
+      join(migrationsRoot, name),
+    );
+  }
 
   const envFilePath = join(scripts, "worker-publish-empty.env.example");
   if (options.emptyEnvFile === "missing") await rm(envFilePath);
@@ -753,10 +825,14 @@ globalThis.fetch = async (input, init = {}) => {
     }
     if (query === "issuer") {
       const mode = candidateVersion ? process.env.ISSUER_QUERY_MODE_AFTER_UPLOAD : process.env.ISSUER_QUERY_MODE;
-      const rows = mode === "table" ? [{ kind: "schema", name: "takosumi_oidc_issuer" }]
-        : mode === "ledger" ? [{ kind: "migration", name: "0043_takosumi_oidc_issuer.sql" }]
-        : mode === "candidate-ledger" ? [{ kind: "migration", name: "0042_takosumi_oidc_issuer.sql" }]
-        : mode === "malformed" ? null : JSON.parse(process.env.ISSUER_SCHEMA_ROWS);
+      const baseline = JSON.parse(process.env.ISSUER_SCHEMA_ROWS);
+      const rows = mode === "table" ? [...baseline, { kind: "schema", name: "takosumi_oidc_issuer", detail: "CREATE TABLE takosumi_oidc_issuer (slot INTEGER PRIMARY KEY)" }]
+        : mode === "ledger" ? [...baseline, { kind: "migration", name: "0043_takosumi_oidc_issuer.sql", detail: "" }]
+        : mode === "candidate-ledger" ? [...baseline, { kind: "migration", name: "0042_takosumi_oidc_issuer.sql", detail: "" }]
+        : mode === "media-ledger" ? [...baseline, { kind: "migration", name: "0042_scoped_media_staged_references.sql", detail: "" }]
+        : mode === "partial-media" ? baseline.map((row) => row.name === "media_staged_objects_insert"
+          ? { ...row, detail: row.detail.replace("'object'", "'OBJECT'") } : row)
+        : mode === "malformed" ? null : baseline;
       return response([{ success: mode !== "denied",
         meta: mode === "write-reported" ? { rows_written: 1 } : {}, results: rows }]);
     }
@@ -934,6 +1010,22 @@ function expectSchemaQueries(
 }
 
 describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixtures", () => {
+  if (installedCoreReleaseMode === "4.3.1") {
+    test("refuses the 4.3.1 candidate before Wrangler authentication or Cloudflare requests", async () => {
+      const result = await createIsolatedDeployFixture({
+        candidateRelease: true,
+      });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.api).toBe("");
+      expect(commandLines(result)).not.toContain("wrangler auth token --json");
+      expect(commandLines(result)).not.toContain("bun run check");
+      expect(commandLines(result)).not.toContain("bun run build:takos-worker");
+      expect(result.stdout + result.stderr).toContain(
+        "Core 4.3.1 code-only release is blocked",
+      );
+    });
+  }
+
   test("rejects invalid config, target, endpoint, environment, or empty env-file before any command or API request", async () => {
     const wrongTarget = JSON.stringify({
       ...JSON.parse(fixtureConfig),
@@ -1238,6 +1330,8 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       "table",
       "ledger",
       "candidate-ledger",
+      "media-ledger",
+      "partial-media",
       "denied",
       "write-reported",
       "malformed",
@@ -1257,7 +1351,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       const record = deployResultFrom(result.stderr);
       expect(record.phase, issuerQueryMode).toBe("PRE_UPLOAD_FAILURE");
       expect(record, issuerQueryMode).not.toHaveProperty("rollbackRequest");
-      expect(record.rollbackPrerequisite).toContain("issuer-custody schema");
+      expect(record.rollbackPrerequisite).toContain("media and issuer schema");
       expect(result.stderr).toContain(
         "issuer-custody preflight rejected schema metadata",
       );
@@ -1269,6 +1363,8 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       "table",
       "ledger",
       "candidate-ledger",
+      "media-ledger",
+      "partial-media",
       "denied",
       "write-reported",
       "malformed",
@@ -1291,7 +1387,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       expect(record.previousDeployment.versions).toEqual([
         { version_id: predecessorId, percentage: 100 },
       ]);
-      expect(record.rollbackPrerequisite).toContain("issuer-custody schema");
+      expect(record.rollbackPrerequisite).toContain("media and issuer schema");
       expect(result.stderr).toContain(
         "issuer-custody preflight rejected schema metadata",
       );

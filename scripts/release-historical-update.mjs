@@ -26,6 +26,7 @@ import {
   dataSnapshot,
   inventoryClosedStores,
 } from "./release-storage-restore.mjs";
+import { lockedPackageVersion } from "./check-core-release.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PINS = JSON.parse(
@@ -34,7 +35,195 @@ const PINS = JSON.parse(
     "utf8",
   ),
 );
-const totalMigrations = PINS.candidateCore.migrationCount;
+const CANDIDATE_431 = JSON.parse(
+  readFileSync(
+    new URL("./historical-v012-431-candidate.json", import.meta.url),
+    "utf8",
+  ),
+);
+const CORE_431_MIGRATION_SUFFIX = [
+  {
+    name: "0042_scoped_media_staged_references.sql",
+    sha256: "cce73b16d10b071afe37feeb1ab1d7694e9d28cd3a8180372e2e0899bd2a90d6",
+    bytes: 1632,
+  },
+  {
+    name: "0043_takosumi_oidc_issuer.sql",
+    sha256: "ab4b6be5717d869d99b6f54d27486578845db8177740757d3c4706a876fc2223",
+    bytes: 311,
+  },
+];
+const CORE_431_RUNNER_SHA256 =
+  "f2141dc3c1e1349e7569a59b11c0e433b3bad2a26f8af867d4018d7bc7e7e3b8";
+const CORE_431_MIGRATION_SQL_RESULT_SHA256 =
+  "7d3c9c5f428a58ec8479fd60897392e49cddfa38899b394a63f318f0fc64f838";
+
+export class HistoricalUpdateFailure extends Error {}
+
+function need(condition, label) {
+  if (!condition)
+    throw new HistoricalUpdateFailure(`historical update ${label}`);
+}
+
+function lockedWorkspaceDependency(lockText, packageName) {
+  const workspaceText = lockText.split(/\n\s*"packages"\s*:\s*\{/u, 1)[0];
+  const prefix = `"${packageName}": "`;
+  const line = workspaceText
+    .split(/\r?\n/u)
+    .map((candidate) => candidate.trim())
+    .find((candidate) => candidate.startsWith(prefix));
+  return line?.slice(prefix.length).replace(/",?\s*$/u, "");
+}
+
+function inspectCurrentRepoWithBun() {
+  const helperUrl = pathToFileURL(
+    resolve(REPO, "scripts/check-core-release.mjs"),
+  ).href;
+  const source = `import { inspectCurrentRepo } from ${JSON.stringify(helperUrl)}; const result = await inspectCurrentRepo(${JSON.stringify(REPO)}); process.stdout.write(JSON.stringify(result));`;
+  const result = spawnSync("bun", ["-e", source], {
+    cwd: REPO,
+    env: { PATH: process.env.PATH ?? "" },
+    encoding: "utf8",
+    timeout: 30_000,
+    maxBuffer: 64 * 1024,
+  });
+  need(
+    !result.error && result.status === 0 && !result.signal,
+    "candidate-core-release-check-runtime",
+  );
+  let releaseCheck;
+  try {
+    releaseCheck = JSON.parse(result.stdout.trim());
+  } catch {
+    need(false, "candidate-core-release-check-result");
+  }
+  need(
+    typeof releaseCheck?.ok === "boolean" &&
+      Array.isArray(releaseCheck?.blockers),
+    "candidate-core-release-check-result",
+  );
+  return releaseCheck;
+}
+
+export function selectCandidateCorePins({
+  releaseCheck,
+  declaredCoreSpec,
+  declaredApiSpec,
+  lockedCoreSpec,
+  lockedApiSpec,
+  installedCoreVersion,
+  installedApiVersion,
+  lockedCoreVersion,
+  lockedApiVersion,
+  candidate431 = CANDIDATE_431,
+}) {
+  const legacyCore = PINS.candidateCore;
+  need(releaseCheck?.ok === true, "candidate-core-release-check");
+  need(
+    typeof declaredCoreSpec === "string" &&
+      typeof declaredApiSpec === "string" &&
+      declaredCoreSpec === lockedCoreSpec &&
+      declaredApiSpec === lockedApiSpec,
+    "candidate-core-workspace-lock-mismatch",
+  );
+  need(
+    installedCoreVersion === installedApiVersion &&
+      installedCoreVersion === lockedCoreVersion &&
+      installedCoreVersion === lockedApiVersion,
+    "candidate-core-api-lock-mismatch",
+  );
+  if (installedCoreVersion === "4.3.0") {
+    need(
+      legacyCore.version === "4.3.0" && legacyCore.migrationCount === 40,
+      "candidate-core-430-pins",
+    );
+    return legacyCore;
+  }
+  need(installedCoreVersion === "4.3.1", "candidate-core-supported-release");
+  need(
+    candidate431?.kind === "yurumeet.historical-v012-431-candidate@v1" &&
+      candidate431.version === "4.3.1" &&
+      candidate431.migrationCount === 42 &&
+      candidate431.runnerSha256 === CORE_431_RUNNER_SHA256 &&
+      candidate431.migrationSqlResultPath ===
+        "src/db/migration-sql-result.ts" &&
+      candidate431.migrationSqlResultSha256 ===
+        CORE_431_MIGRATION_SQL_RESULT_SHA256 &&
+      candidate431.migrations?.length === CORE_431_MIGRATION_SUFFIX.length &&
+      JSON.stringify(candidate431.migrations) ===
+        JSON.stringify(CORE_431_MIGRATION_SUFFIX) &&
+      legacyCore.version === "4.3.0" &&
+      legacyCore.migrationCount === 40 &&
+      legacyCore.migrations?.length === 40 &&
+      legacyCore.migrations.at(-2)?.name ===
+        "0040_delivery_endpoint_recovery.sql" &&
+      legacyCore.migrations.at(-1)?.name ===
+        "0041_call_sessions_actor_scope.sql",
+    "candidate-core-431-pins",
+  );
+  return {
+    ...legacyCore,
+    ...candidate431,
+    "0019Sha256": legacyCore["0019Sha256"],
+    "0036Sha256": legacyCore["0036Sha256"],
+    migrations: [...legacyCore.migrations, ...candidate431.migrations],
+  };
+}
+
+function currentCandidateCorePins(releaseCheck) {
+  const packageJson = JSON.parse(
+    readFileSync(resolve(REPO, "package.json"), "utf8"),
+  );
+  const lockText = readFileSync(resolve(REPO, "bun.lock"), "utf8");
+  const corePackage = JSON.parse(
+    readFileSync(
+      resolve(REPO, "node_modules/@takosjp/yurucommu-core/package.json"),
+      "utf8",
+    ),
+  );
+  const apiPackage = JSON.parse(
+    readFileSync(
+      resolve(REPO, "node_modules/@takosjp/yurucommu-api/package.json"),
+      "utf8",
+    ),
+  );
+  const lockedCoreVersion = lockedPackageVersion(
+    lockText,
+    "@takosjp/yurucommu-core",
+  );
+  const lockedApiVersion = lockedPackageVersion(
+    lockText,
+    "@takosjp/yurucommu-api",
+  );
+  need(
+    packageJson.dependencies?.["@takosjp/yurucommu-core"] &&
+      packageJson.dependencies?.["@takosjp/yurucommu-api"] &&
+      corePackage.name === "@takosjp/yurucommu-core" &&
+      apiPackage.name === "@takosjp/yurucommu-api",
+    "candidate-core-api-dependencies",
+  );
+  return selectCandidateCorePins({
+    releaseCheck,
+    declaredCoreSpec: packageJson.dependencies["@takosjp/yurucommu-core"],
+    declaredApiSpec: packageJson.dependencies["@takosjp/yurucommu-api"],
+    lockedCoreSpec: lockedWorkspaceDependency(
+      lockText,
+      "@takosjp/yurucommu-core",
+    ),
+    lockedApiSpec: lockedWorkspaceDependency(
+      lockText,
+      "@takosjp/yurucommu-api",
+    ),
+    installedCoreVersion: corePackage.version,
+    installedApiVersion: apiPackage.version,
+    lockedCoreVersion,
+    lockedApiVersion,
+  });
+}
+
+const releaseCheck = inspectCurrentRepoWithBun();
+const candidateCore = currentCandidateCorePins(releaseCheck);
+const totalMigrations = candidateCore.migrationCount;
 const pendingMigrations = totalMigrations - 19;
 export function candidateIssuerMigration(candidateCore) {
   const names = candidateCore.migrations.map((entry) => entry.name);
@@ -55,7 +244,7 @@ export function candidateIssuerMigration(candidateCore) {
       ? "0042_takosumi_oidc_issuer.sql"
       : null;
 }
-const issuerBinding = candidateIssuerMigration(PINS.candidateCore) !== null;
+const issuerBinding = candidateIssuerMigration(candidateCore) !== null;
 const ORIGIN = "https://historical-update.yurumeet.invalid";
 const WORKER_NAME = "yurumeet-historical-update";
 const DB_ID = "00000000-0000-0000-0000-000000000000";
@@ -74,13 +263,6 @@ const PNG = Buffer.from(
 );
 const KV_KEY = "historical-update/synthetic-kv-v1";
 const KV_VALUE = "historical-update-synthetic-value";
-
-export class HistoricalUpdateFailure extends Error {}
-
-function need(condition, label) {
-  if (!condition)
-    throw new HistoricalUpdateFailure(`historical update ${label}`);
-}
 
 function digest(bytes, algorithm = "sha256") {
   return createHash(algorithm)
@@ -138,7 +320,7 @@ export function validatePushDefinitions(rows, pins = PINS) {
   );
 }
 
-export function verifyHistoricalInputs({
+export async function verifyHistoricalInputs({
   candidateWorkerPath,
   candidateSha256,
   oldWorkerPath,
@@ -211,6 +393,11 @@ export function verifyHistoricalInputs({
       `old-sql-${entry.name}`,
     );
   }
+  const selectedCandidateCore = currentCandidateCorePins(releaseCheck);
+  need(
+    JSON.stringify(selectedCandidateCore) === JSON.stringify(candidateCore),
+    "candidate-core-pins-changed",
+  );
   const core = JSON.parse(
     readFileSync(
       resolve(REPO, "node_modules/@takosjp/yurucommu-core/package.json"),
@@ -219,8 +406,19 @@ export function verifyHistoricalInputs({
   );
   need(
     core.name === "@takosjp/yurucommu-core" &&
-      core.version === PINS.candidateCore.version,
+      core.version === candidateCore.version,
     "published-candidate-core-version",
+  );
+  const api = JSON.parse(
+    readFileSync(
+      resolve(REPO, "node_modules/@takosjp/yurucommu-api/package.json"),
+      "utf8",
+    ),
+  );
+  need(
+    api.name === "@takosjp/yurucommu-api" &&
+      api.version === candidateCore.version,
+    "published-candidate-api-version",
   );
   const wrangler = JSON.parse(
     readFileSync(resolve(REPO, "node_modules/wrangler/package.json"), "utf8"),
@@ -238,10 +436,10 @@ export function verifyHistoricalInputs({
     .sort();
   need(
     JSON.stringify(currentNames) ===
-      JSON.stringify(PINS.candidateCore.migrations.map((entry) => entry.name)),
+      JSON.stringify(candidateCore.migrations.map((entry) => entry.name)),
     "candidate-core-migration-set",
   );
-  for (const entry of PINS.candidateCore.migrations) {
+  for (const entry of candidateCore.migrations) {
     exactFile(
       join(migrationsDir, entry.name),
       entry.sha256,
@@ -250,14 +448,13 @@ export function verifyHistoricalInputs({
     );
   }
   need(
-    PINS.candidateCore.migrations.length ===
-      PINS.candidateCore.migrationCount &&
-      PINS.candidateCore.migrations.find(
+    candidateCore.migrations.length === candidateCore.migrationCount &&
+      candidateCore.migrations.find(
         (entry) => entry.name === "0019_notification_push_delivery.sql",
-      )?.sha256 === PINS.candidateCore["0019Sha256"] &&
-      PINS.candidateCore.migrations.find(
+      )?.sha256 === candidateCore["0019Sha256"] &&
+      candidateCore.migrations.find(
         (entry) => entry.name === "0036_notification_push_actor_fk_repair.sql",
-      )?.sha256 === PINS.candidateCore["0036Sha256"],
+      )?.sha256 === candidateCore["0036Sha256"],
     "candidate-core-critical-migration-pins",
   );
   exactFile(
@@ -265,10 +462,22 @@ export function verifyHistoricalInputs({
       REPO,
       "node_modules/@takosjp/yurucommu-core/scripts/apply-takosumi-migrations.ts",
     ),
-    PINS.candidateCore.runnerSha256,
+    candidateCore.runnerSha256,
     undefined,
     "published-core-runner",
   );
+  if (candidateCore.version === "4.3.1") {
+    exactFile(
+      resolve(
+        REPO,
+        "node_modules/@takosjp/yurucommu-core",
+        candidateCore.migrationSqlResultPath,
+      ),
+      candidateCore.migrationSqlResultSha256,
+      undefined,
+      "candidate-migration-sql-result",
+    );
+  }
   return {
     migrationsDir,
     candidateSha256,
@@ -1027,10 +1236,22 @@ async function loadPublicRunner(root) {
   );
   exactFile(
     source,
-    PINS.candidateCore.runnerSha256,
+    candidateCore.runnerSha256,
     undefined,
     "public-runner-before-compile",
   );
+  if (candidateCore.version === "4.3.1") {
+    exactFile(
+      resolve(
+        REPO,
+        "node_modules/@takosjp/yurucommu-core",
+        candidateCore.migrationSqlResultPath,
+      ),
+      candidateCore.migrationSqlResultSha256,
+      undefined,
+      "public-runner-migration-sql-result-before-compile",
+    );
+  }
   const output = join(root, "published-core-runner.mjs");
   try {
     await build({
@@ -1203,7 +1424,7 @@ async function assertRepairedPushShape(db, original) {
 
 export async function qualifyHistoricalUpdate(input, profile = "password") {
   need(profile === "password" || profile === "oidc", "auth-profile-supported");
-  const verified = verifyHistoricalInputs(input);
+  const verified = await verifyHistoricalInputs(input);
   const root = mkdtempSync(join(tmpdir(), "yurumeet-historical-update-"));
   try {
     const originalPaths = pathsFor(join(root, "old-original"));
@@ -1486,7 +1707,7 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
       join(root, "candidate-reopen"),
       migratedClosed,
     );
-    verifyHistoricalInputs(input);
+    await verifyHistoricalInputs(input);
     if (issuer && issuerBinding) {
       // This is an adversarial, independent clone. A different bound issuer
       // must not gain access to the owner created by the published Worker.
@@ -1737,7 +1958,7 @@ export async function qualifyHistoricalUpdate(input, profile = "password") {
       },
       candidate: {
         workerSha256: verified.candidateSha256,
-        coreVersion: PINS.candidateCore.version,
+        coreVersion: candidateCore.version,
       },
       wrangler,
       ledger: {

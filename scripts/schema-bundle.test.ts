@@ -25,6 +25,10 @@ import {
   serializeSchemaBundle,
   TAKOFORM_MIGRATION_OVERRIDES,
 } from "./generate-schema-bundle";
+import {
+  CORE_431_CANDIDATE_MIGRATION_SHA256,
+  currentCoreReleaseSchemaMode,
+} from "./core-release-schema-mode.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const bundlePath = join(repositoryRoot, BUNDLE_RELATIVE_PATH);
@@ -96,19 +100,49 @@ describe("Takosumi relational schema bundle", () => {
     expect(bundleText).not.toContain('"sizeBytes"');
   });
 
-  test("bundles every migration shipped by the locked core 4.3.0 release", async () => {
+  test("bundles every migration shipped by the exact supported Core release", async () => {
     const provenance = await readSchemaBundleProvenance(repositoryRoot);
-    expect(provenance.lockedVersion).toBe("4.3.0");
-    expect(bundle.entries).toHaveLength(40);
-    expect(bundle.entries.at(-1)?.name).toBe(
-      "0041_call_sessions_actor_scope.sql",
-    );
+    const release = currentCoreReleaseSchemaMode(repositoryRoot);
+    expect(["4.3.0", "4.3.1"]).toContain(release);
+    expect(provenance.lockedVersion).toBe(release);
 
     const sourceNames = (await readdir(provenance.migrationDirectory))
       .filter((name) => name.endsWith(".sql"))
       .sort();
-    expect(sourceNames).toHaveLength(40);
+    const expected =
+      release === "4.3.0"
+        ? {
+            count: 40,
+            suffix: [
+              "0040_delivery_endpoint_recovery.sql",
+              "0041_call_sessions_actor_scope.sql",
+            ],
+          }
+        : {
+            count: 42,
+            suffix: [
+              "0040_delivery_endpoint_recovery.sql",
+              "0041_call_sessions_actor_scope.sql",
+              "0042_scoped_media_staged_references.sql",
+              "0043_takosumi_oidc_issuer.sql",
+            ],
+          };
+    expect(sourceNames).toHaveLength(expected.count);
+    expect(sourceNames.slice(-expected.suffix.length)).toEqual(expected.suffix);
+    expect(bundle.entries).toHaveLength(expected.count);
     expect(bundle.entries.map((entry) => entry.name)).toEqual(sourceNames);
+
+    if (release === "4.3.1") {
+      for (const [name, digest] of Object.entries(
+        CORE_431_CANDIDATE_MIGRATION_SHA256,
+      )) {
+        const entry = bundle.entries.find(
+          (candidate) => candidate.name === name,
+        );
+        expect(entry).toBeDefined();
+        expect(entry!.sha256).toBe(`sha256:${digest}`);
+      }
+    }
   });
 
   test("keeps migration names ascending and unique", async () => {

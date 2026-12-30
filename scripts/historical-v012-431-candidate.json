@@ -1,0 +1,20 @@
+{
+  "kind": "yurumeet.historical-v012-431-candidate@v1",
+  "version": "4.3.1",
+  "migrationCount": 42,
+  "runnerSha256": "f2141dc3c1e1349e7569a59b11c0e433b3bad2a26f8af867d4018d7bc7e7e3b8",
+  "migrationSqlResultPath": "src/db/migration-sql-result.ts",
+  "migrationSqlResultSha256": "7d3c9c5f428a58ec8479fd60897392e49cddfa38899b394a63f318f0fc64f838",
+  "migrations": [
+    {
+      "name": "0042_scoped_media_staged_references.sql",
+      "sha256": "cce73b16d10b071afe37feeb1ab1d7694e9d28cd3a8180372e2e0899bd2a90d6",
+      "bytes": 1632
+    },
+    {
+      "name": "0043_takosumi_oidc_issuer.sql",
+      "sha256": "ab4b6be5717d869d99b6f54d27486578845db8177740757d3c4706a876fc2223",
+      "bytes": 311
+    }
+  ]
+}

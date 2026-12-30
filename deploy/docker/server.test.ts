@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   getDbSQLite,
   handleYurucommuQueueBatch,
@@ -45,7 +46,6 @@ async function makeTempDir(prefix: string, root = tmpdir()): Promise<string> {
   return dir;
 }
 
-let sharedDbPath: string | null = null;
 let sharedDbPromise: Promise<Env["DB_INSTANCE"]> | null = null;
 function getSharedMigratedDb(): Promise<Env["DB_INSTANCE"]> {
   if (!sharedDbPromise) {
@@ -54,7 +54,6 @@ function getSharedMigratedDb(): Promise<Env["DB_INSTANCE"]> {
       const dir = await mkdtemp(path.join(root, "yurumeet-shared-db-"));
       suiteTempDirs.push(dir);
       const dbPath = path.join(dir, "shared.db");
-      sharedDbPath = dbPath;
       const migrationsDir = path.resolve(
         import.meta.dir,
         "../../node_modules/@takosjp/yurucommu-core/migrations",
@@ -436,6 +435,42 @@ describe("Yurumeet Docker app policy, identity, and migrations", () => {
   });
 
   test("enforces opaque-origin CSP sandbox on /hosted/* XML responses and private caching on credentialed /media/* chat attachments", async () => {
+    if (process.env.YURUMEET_MEDIA_POLICY_CHILD !== "1") {
+      // Core's public getDbSQLite is a process-global first-file singleton.
+      // Run this seeded media journey once in its own process so another test
+      // cannot bind it to a different DB before this fixture is ready.
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          "test",
+          "--test-name-pattern",
+          "enforces opaque-origin CSP sandbox",
+          fileURLToPath(import.meta.url),
+        ],
+        {
+          cwd: path.resolve(import.meta.dir, "../.."),
+          env: {
+            PATH: process.env.PATH ?? "",
+            TMPDIR: process.env.TMPDIR ?? tmpdir(),
+            ...(process.env.YURUMEET_TEST_BINDINGS_TMPDIR
+              ? {
+                  YURUMEET_TEST_BINDINGS_TMPDIR:
+                    process.env.YURUMEET_TEST_BINDINGS_TMPDIR,
+                }
+              : {}),
+            YURUMEET_MEDIA_POLICY_CHILD: "1",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const childOutput = child.stdout.toString() + child.stderr.toString();
+      expect(child.exitCode, childOutput.slice(-4096)).toBe(0);
+      expect(childOutput).toContain(
+        "(pass) Yurumeet Docker app policy, identity, and migrations > enforces opaque-origin CSP sandbox",
+      );
+      return;
+    }
     const root = await makeTempDir(
       "yurumeet-sec-policy-",
       bindingTestScratchRoot(),
@@ -447,8 +482,14 @@ describe("Yurumeet Docker app policy, identity, and migrations", () => {
       path.join(distDir, "index.html"),
       "<!doctype html><html><body>yurumeet</body></html>",
     );
-    const dbInstance = await getSharedMigratedDb();
-    const dbPath = sharedDbPath!;
+    const dbPath = path.join(root, "media.db");
+    await runMigrations(
+      dbPath,
+      path.resolve(
+        import.meta.dir,
+        "../../node_modules/@takosjp/yurucommu-core/migrations",
+      ),
+    );
 
     const origin = "https://meet.example.test";
     const media = await createSafeLocalStorage(storageDir);
@@ -600,6 +641,13 @@ describe("Yurumeet Docker app policy, identity, and migrations", () => {
     } finally {
       seedDb.close();
     }
+
+    const dbInstance = await getDbSQLite(dbPath);
+    const seededSession = await dbInstance.query.sessions.findFirst({
+      where: (row, { eq }) => eq(row.id, hashedMemberBSession),
+      with: { member: true },
+    });
+    expect(seededSession?.member?.apId).toBe(memberB);
 
     const app = createYurumeetDockerApp();
     const env = {

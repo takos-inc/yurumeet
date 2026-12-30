@@ -1,0 +1,126 @@
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+
+const names = ["@takosjp/yurucommu-api", "@takosjp/yurucommu-core"];
+const expectedSuffix = {
+  "4.3.0": [
+    "0040_delivery_endpoint_recovery.sql",
+    "0041_call_sessions_actor_scope.sql",
+  ],
+  "4.3.1": [
+    "0040_delivery_endpoint_recovery.sql",
+    "0041_call_sessions_actor_scope.sql",
+    "0042_scoped_media_staged_references.sql",
+    "0043_takosumi_oidc_issuer.sql",
+  ],
+};
+export const CORE_431_CANDIDATE_MIGRATION_SHA256 = {
+  "0042_scoped_media_staged_references.sql":
+    "cce73b16d10b071afe37feeb1ab1d7694e9d28cd3a8180372e2e0899bd2a90d6",
+  "0043_takosumi_oidc_issuer.sql":
+    "ab4b6be5717d869d99b6f54d27486578845db8177740757d3c4706a876fc2223",
+};
+
+// Only source, frozen registry lock, and the packages used by the build choose
+// the schema mode. No CLI argument, environment variable or target setting can
+// claim that an older bundle is a newer Worker.
+export function selectCoreReleaseSchemaMode({
+  packageJson,
+  lock,
+  installed,
+  migrations,
+  migrationDigests,
+}) {
+  const versions = [];
+  for (const name of names) {
+    const spec = packageJson?.dependencies?.[name];
+    const lockSpec = lock?.workspaces?.[""]?.dependencies?.[name];
+    const pin = lock?.packages?.[name];
+    const version =
+      typeof pin?.[0] === "string" && pin[0].startsWith(`${name}@`)
+        ? pin[0].slice(name.length + 1)
+        : undefined;
+    if (
+      typeof spec !== "string" ||
+      spec !== lockSpec ||
+      !/^\^4\.3\.[01]$/u.test(spec) ||
+      !Object.hasOwn(expectedSuffix, version ?? "") ||
+      installed?.[name] !== version ||
+      Number(spec.slice(5)) > Number(version.slice(4)) ||
+      typeof pin[3] !== "string" ||
+      !pin[3].startsWith("sha512-")
+    )
+      throw new Error(
+        "Core/API source, registry lock, installed package and supported schema release disagree",
+      );
+    versions.push(version);
+  }
+  if (
+    versions[0] !== versions[1] ||
+    !Array.isArray(migrations) ||
+    migrations.length !== (versions[0] === "4.3.0" ? 40 : 42) ||
+    migrations.slice(-expectedSuffix[versions[0]].length).join("\n") !==
+      expectedSuffix[versions[0]].join("\n")
+  )
+    throw new Error(
+      "Core/API release or installed migration sequence is incomplete",
+    );
+  if (
+    versions[0] === "4.3.1" &&
+    Object.entries(CORE_431_CANDIDATE_MIGRATION_SHA256).some(
+      ([name, sha256]) => migrationDigests?.[name] !== sha256,
+    )
+  )
+    throw new Error(
+      "Core 4.3.1 migration SQL differs from the reviewed candidate bytes",
+    );
+  return versions[0];
+}
+
+export function currentCoreReleaseSchemaMode(repo) {
+  const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+  const root = join(repo, "node_modules", "@takosjp");
+  const installed = Object.fromEntries(
+    names.map((name) => {
+      const path = join(root, name.split("/")[1], "package.json");
+      return [name, existsSync(path) ? readJson(path).version : undefined];
+    }),
+  );
+  const migrationDir = join(root, "yurucommu-core", "migrations");
+  const migrations = existsSync(migrationDir)
+    ? readdirSync(migrationDir)
+        .filter((name) => /^\d{4}_.+\.sql$/u.test(name))
+        .sort()
+    : [];
+  return selectCoreReleaseSchemaMode({
+    packageJson: readJson(join(repo, "package.json")),
+    lock: Bun.JSONC.parse(readFileSync(join(repo, "bun.lock"), "utf8")),
+    installed,
+    migrations,
+    migrationDigests: Object.fromEntries(
+      migrations
+        .filter((name) =>
+          Object.hasOwn(CORE_431_CANDIDATE_MIGRATION_SHA256, name),
+        )
+        .map((name) => [
+          name,
+          createHash("sha256")
+            .update(readFileSync(join(migrationDir, name)))
+            .digest("hex"),
+        ]),
+    ),
+  });
+}
+
+// A code-only release captures a still-serving predecessor. It has no trusted
+// proof that the 4.3.0 writer was stopped before 0042/0043, and its D1 reads
+// are not atomic with that writer. A caller-provided flag cannot close this
+// boundary. Use an owner activation path with independently verified writer
+// quiescence before enabling the first 4.3.1 Worker.
+export function requireCodeOnlyWriterBoundary(mode) {
+  if (mode === "4.3.0") return;
+  throw new Error(
+    "Core 4.3.1 code-only release is blocked: no trusted proof that the prior 4.3.0 writer was stopped before migrations 0042/0043; use an owner activation path with verified writer quiescence",
+  );
+}
