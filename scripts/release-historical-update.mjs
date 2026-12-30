@@ -36,9 +36,26 @@ const PINS = JSON.parse(
 );
 const totalMigrations = PINS.candidateCore.migrationCount;
 const pendingMigrations = totalMigrations - 19;
-const issuerBinding = PINS.candidateCore.migrations.some(
-  (entry) => entry.name === "0042_takosumi_oidc_issuer.sql",
-);
+export function candidateIssuerMigration(candidateCore) {
+  const names = candidateCore.migrations.map((entry) => entry.name);
+  const legacy = names.includes("0042_takosumi_oidc_issuer.sql");
+  const current = names.includes("0043_takosumi_oidc_issuer.sql");
+  need(!(legacy && current), "candidate-ambiguous-issuer-migrations");
+  const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(candidateCore.version);
+  need(version, "candidate-core-version-format");
+  const requiresIssuer =
+    Number(version[1]) > 4 ||
+    (Number(version[1]) === 4 &&
+      (Number(version[2]) > 3 ||
+        (Number(version[2]) === 3 && Number(version[3]) >= 1)));
+  need(!requiresIssuer || current, "candidate-issuer-migration-required");
+  return current
+    ? "0043_takosumi_oidc_issuer.sql"
+    : legacy
+      ? "0042_takosumi_oidc_issuer.sql"
+      : null;
+}
+const issuerBinding = candidateIssuerMigration(PINS.candidateCore) !== null;
 const ORIGIN = "https://historical-update.yurumeet.invalid";
 const WORKER_NAME = "yurumeet-historical-update";
 const DB_ID = "00000000-0000-0000-0000-000000000000";

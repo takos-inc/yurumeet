@@ -8,6 +8,7 @@ import { join } from "node:path";
 // fixture files; a separate generated declaration is unnecessary here.
 const modulePath: string = "./release-historical-update.mjs";
 const {
+  candidateIssuerMigration,
   canonicalProjectionSqlValue,
   validateHistoricalLedgerRows,
   validatePushDefinitions,
@@ -193,6 +194,42 @@ describe("complete historical row projection", () => {
 });
 
 describe("synthetic historical OIDC issuer admission", () => {
+  test("distinguishes the old 0042 issuer, current 0042 media, and required 0043 issuer", () => {
+    const candidate = (version: string, names: string[]) => ({
+      version,
+      migrations: names.map((name) => ({ name })),
+    });
+    expect(candidateIssuerMigration(candidate("4.3.0", []))).toBeNull();
+    expect(
+      candidateIssuerMigration(
+        candidate("4.3.0", ["0042_takosumi_oidc_issuer.sql"]),
+      ),
+    ).toBe("0042_takosumi_oidc_issuer.sql");
+    expect(
+      candidateIssuerMigration(
+        candidate("4.3.1", [
+          "0042_scoped_media_staged_references.sql",
+          "0043_takosumi_oidc_issuer.sql",
+        ]),
+      ),
+    ).toBe("0043_takosumi_oidc_issuer.sql");
+    for (const version of ["4.3.1", "4.4.0", "5.0.0"]) {
+      expect(() =>
+        candidateIssuerMigration(
+          candidate(version, ["0042_scoped_media_staged_references.sql"]),
+        ),
+      ).toThrow("candidate-issuer-migration-required");
+    }
+    expect(() =>
+      candidateIssuerMigration(
+        candidate("4.3.1", [
+          "0042_takosumi_oidc_issuer.sql",
+          "0043_takosumi_oidc_issuer.sql",
+        ]),
+      ),
+    ).toThrow("candidate-ambiguous-issuer-migrations");
+  });
+
   test("retains the current restore owner-pin default and permits the old namespaced pin", async () => {
     const origin = "https://historical-update.yurumeet.invalid";
     const need = (condition: boolean, label: string) => {
