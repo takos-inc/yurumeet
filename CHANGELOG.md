@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.2.3 - Release candidate
+
+- Build the Worker from the published Core/API `4.3.1` pair.
+- Add migrations through `0043`, including `0042` (scoped staged-media
+  references) and `0043` (Takosumi sign-in issuer). Once those two are applied,
+  do not reactivate a Worker built from Core `4.3.0` or earlier on that
+  database; repair forward with a newer version.
+- Direct users to the app owner if their sign-in provider needs verification.
+  An ordinary login failure still offers a manual retry.
+- Isolate hosted pages in a sandbox, validate attachment URLs before rendering
+  them, and keep private media out of shared caches.
+- Limit retained Docker KV data and reject malformed QR contact links.
+- Keep the full QR code and profile identity visible in mobile landscape.
+
 - Adopt Core/API 4.2.1. A fresh managed install creates its first owner
   again: since 2026-10-29 Takosumi Accounts adds `app_role` to the signed
   `takosumi` ID-token claim, which Core 4.2.0 and earlier refused, so the first

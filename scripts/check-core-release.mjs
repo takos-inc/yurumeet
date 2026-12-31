@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 // derived from ENCRYPTION_KEY; this product no longer ships a gateway key or
 // build-time push fallback, so browser push stays unconfigured on 4.1.x.
 // Core/API 4.2.1 added the per-app `app_role` claim needed for managed owner
-// login. The current published pair is 4.3.0; 4.2.0 and earlier refuse that
+// login. The minimum supported pair is 4.3.0; 4.2.0 and earlier refuse that
 // claim, so a fresh managed install never creates its first owner.
 export const MINIMUM_PRODUCT_RELEASE = "4.3.0";
 

@@ -57,16 +57,16 @@ curl -fsS "https://<name>.<workers-dev-subdomain>.workers.dev/readyz"
 
 ## Notes
 
-- **Existing database or rollback**: The current Core 4.3.0 Worker does not
-  enforce the issuer pin introduced by migration 0043. Before using this direct
+- **Existing database or rollback**: The current Core 4.3.1 Worker requires
+  migrations 0042 and 0043; Workers built from Core 4.3.0 or earlier do not
+  enforce the issuer pin introduced by 0043. Before using this direct
   OpenTofu path with an existing D1, or restoring an older Worker, read the
   bound database's `sqlite_schema` for `takosumi_oidc_issuer` and the
   `yurucommu_migrations` ledger for `0043_takosumi_oidc_issuer.sql` (also the
   earlier unpublished `0042_takosumi_oidc_issuer.sql`). If either exists or
-  the read is uncertain, use a matching newer Worker or forward repair. The
-  maintainer's code-only deploy performs this fixed read-only guard before
-  upload and again before promotion; this
-  direct OpenTofu module does not perform that live preflight.
+  the read is uncertain, use a matching newer Worker or forward repair. This
+  direct OpenTofu module does not perform a live schema preflight, and the
+  maintainer's code-only deploy refuses the Core 4.3.1 Worker.
 - **Custom domain**: Set `app_url = "https://talk.example.com"` and `cloudflare_zone_id = "<32-hex-zone-id>"`. `workers.dev` is automatically disabled so the instance has one canonical origin.
 - **Secrets**: `encryption_key` and `session_hash_salt` generate once via `random_bytes` if omitted; supply existing values when adopting an existing instance and preserve them across updates.
 - **Destroying**: `tofu -chdir=deploy/cloudflare destroy` removes the Worker, D1 database, KV namespace, Queues, and R2 bucket (empty the R2 bucket first).

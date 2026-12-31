@@ -133,12 +133,12 @@ Official publications go through the single deploy entrypoint (`bun run deploy -
 - `bun run deploy -- yurumeet-worker-release [--dry-run|--execute]` — immutable GitHub Release publication
 - `bun run deploy -- yurumeet-site --environment=integration|production` — `yurumeet.com` landing page publication (see [`site/DEPLOY.md`](site/DEPLOY.md))
 
-The current Worker embeds Core 4.3.0. Its code-only deploy reads the bound D1
-schema and `yurucommu_migrations` ledger before upload and again before
-Deployment promotion, and refuses a database
-with the `takosumi_oidc_issuer` table or the 0043 issuer migration (including
-the earlier unpublished 0042 issuer candidate). That database needs a Worker
-which enforces the issuer pin; do not roll it back to this artifact. An immutable
+The current Worker embeds Core 4.3.1, which requires migrations 0042 and 0043.
+The code-only `yurumeet-worker` deploy refuses this Worker before upload, because
+it cannot prove that the previous Worker stopped writing before those migrations.
+Use an activation path that stops the previous writer first. After 0042 or 0043
+is applied, never reactivate a Worker built from Core 4.3.0 or earlier on that
+database. An immutable
 Worker Release is only a code artifact and does not qualify a particular D1.
 Before manually restoring an older Deployment or activating a pinned release,
 re-read the same bound D1 and verify its schema, migration ledger, and the
