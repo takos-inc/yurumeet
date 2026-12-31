@@ -139,10 +139,10 @@ export function selectCandidateCorePins({
     );
     return legacyCore;
   }
-  // Core 4.3.2 ships the migrations and runner that 4.3.1 introduced, byte for
-  // byte, so one set of pins covers both releases.
+  // Core 4.3.2 and 4.3.4 ship the migrations and runner that 4.3.1 introduced,
+  // byte for byte, so one set of pins covers these releases.
   need(
-    ["4.3.1", "4.3.2"].includes(installedCoreVersion),
+    ["4.3.1", "4.3.2", "4.3.4"].includes(installedCoreVersion),
     "candidate-core-supported-release",
   );
   need(

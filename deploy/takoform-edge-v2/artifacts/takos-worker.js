@@ -17207,8 +17207,11 @@ async function extractActorFromSession(c) {
   c.set("sessionKey", session.id);
   c.set("sessionExpiresAt", session.expiresAt);
 }
+function cookieSessionCredential(c) {
+  return getCookie(c, "session")?.trim() || void 0;
+}
 function rawSessionCredential(c) {
-  const cookie = getCookie(c, "session")?.trim();
+  const cookie = cookieSessionCredential(c);
   if (cookie) return cookie;
   const authorization = c.req.header("Authorization")?.trim();
   const match2 = authorization?.match(/^Bearer\s+([^\s]+)$/i);
@@ -23547,6 +23550,30 @@ init_drizzle_orm();
 init_db2();
 init_ap_ids();
 init_blocklist();
+
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/follow-list-visibility.ts
+init_drizzle_orm();
+init_db2();
+function followListsOwnerOnlySql(actorApId2) {
+  return sql`(
+    EXISTS (
+      SELECT 1 FROM ${actors}
+      WHERE ${actors.apId} = ${actorApId2} AND ${actors.isPrivate} = 1
+    )
+    OR (
+      NOT EXISTS (SELECT 1 FROM ${actors} WHERE ${actors.apId} = ${actorApId2})
+      AND EXISTS (
+        SELECT 1 FROM ${actorCache}
+        WHERE ${actorCache.apId} = ${actorApId2}
+          AND CASE WHEN json_valid(${actorCache.rawJson})
+            THEN json_type(${actorCache.rawJson}, '$.manuallyApprovesFollowers') = 'true'
+            ELSE 0 END
+      )
+    )
+  )`;
+}
+
+// node_modules/@takosjp/yurucommu-core/src/backend/routes/actors-follow-relations.ts
 async function listFollowRelation(c, direction) {
   const identifier = c.req.param("identifier");
   if (!identifier) return c.json({ error: "Actor not found" }, 404);
@@ -23566,17 +23593,13 @@ async function listFollowRelation(c, direction) {
     operatorActorNotBlockedSql(sql`${follows.followingApId}`)
   );
   const viewer = c.get("actor");
-  const targetRow = await db.select({ isPrivate: actors.isPrivate, deletedAt: actors.deletedAt }).from(actors).where(eq(actors.apId, apId)).get();
+  const targetRow = await db.select({ deletedAt: actors.deletedAt }).from(actors).where(eq(actors.apId, apId)).get();
   if (targetRow && targetRow.deletedAt !== null)
     return c.json({ error: "Actor not found" }, 404);
-  const remoteRow = targetRow ? void 0 : await db.select({
-    isPrivate: sql`CASE
-            WHEN json_valid(${actorCache.rawJson})
-              THEN json_type(${actorCache.rawJson}, '$.manuallyApprovesFollowers') = 'true'
-            ELSE 0
-          END`
-  }).from(actorCache).where(eq(actorCache.apId, apId)).get();
-  if ((targetRow?.isPrivate || remoteRow?.isPrivate) && viewer?.ap_id !== apId) {
+  const visibility = await db.get(
+    sql`SELECT ${followListsOwnerOnlySql(sql`${apId}`)} AS owner_only`
+  );
+  if (visibility?.owner_only && viewer?.ap_id !== apId) {
     const total2 = (await db.select({ count: count() }).from(follows).where(whereCondition).get())?.count ?? 0;
     return c.json({ [direction]: [], total: total2, limit, offset, has_more: false });
   }
@@ -42410,6 +42433,7 @@ recommendations.get("/users", async (c) => {
         JOIN follows f2 ON f1.following_ap_id = f2.follower_ap_id AND f2.status = 'accepted'
         WHERE f1.follower_ap_id = ${myApId}
           AND f1.status = 'accepted'
+          AND NOT ${followListsOwnerOnlySql(sql.raw("f1.following_ap_id"))}
           AND f2.following_ap_id != ${myApId}
           AND f2.following_ap_id NOT IN (
             SELECT following_ap_id FROM follows
@@ -43891,55 +43915,6 @@ rtc.get("/api/rtc/calls/:id", async (c) => {
 });
 var rtc_default = rtc;
 
-// node_modules/@takosjp/yurucommu-core/src/backend/routes/realtime/index.ts
-init_realtime_hub();
-var realtime = new Hono2();
-realtime.get("/config", (c) => {
-  return c.json({ available: isRealtimeAvailable(c.env) });
-});
-realtime.post("/ticket", async (c) => {
-  const actor = c.get("actor");
-  const sessionKey = c.get("sessionKey");
-  const sessionExpiresAt = c.get("sessionExpiresAt");
-  if (!actor || !sessionKey || !sessionExpiresAt) {
-    return c.json({ error: "unauthorized" }, 401);
-  }
-  if (!isRealtimeAvailable(c.env)) {
-    return c.json({ error: "realtime_unavailable" }, 503);
-  }
-  const ticket = await getRealtimeHub(c.env).mintTicket(actor.ap_id, {
-    sessionKey,
-    sessionExpiresAt
-  });
-  if (!ticket) return c.json({ error: "ticket_mint_failed" }, 500);
-  return c.json({ ticket, actor_ap_id: actor.ap_id });
-});
-realtime.get("/socket", async (c) => {
-  if (!isRealtimeAvailable(c.env)) {
-    return c.json({ error: "realtime_unavailable" }, 503);
-  }
-  const hub = getRealtimeHub(c.env);
-  const sessionActor = c.get("actor");
-  if (sessionActor) {
-    const sessionKey = c.get("sessionKey");
-    const sessionExpiresAt = c.get("sessionExpiresAt");
-    if (!sessionKey || !sessionExpiresAt) {
-      return c.json({ error: "unauthorized" }, 401);
-    }
-    return hub.upgrade(c.req.raw, sessionActor.ap_id, "session", void 0, {
-      sessionKey,
-      sessionExpiresAt
-    });
-  }
-  const actorParam = c.req.query("actor")?.trim();
-  const ticket = c.req.query("ticket")?.trim();
-  if (actorParam && ticket) {
-    return hub.upgrade(c.req.raw, actorParam, "ticket", ticket);
-  }
-  return c.json({ error: "unauthorized" }, 401);
-});
-var realtime_default = realtime;
-
 // node_modules/@takosjp/yurucommu-core/src/backend/middleware/csrf.ts
 init_logger2();
 var log48 = logger.child({ component: "middleware.csrf" });
@@ -43995,49 +43970,105 @@ function isCookieLessNativeAuthRequest(c) {
   }
   return true;
 }
+function rejectDisallowedOrigin(c) {
+  const appUrl = c.env.APP_URL;
+  const allowedOrigins = buildAllowedOrigins(c.env);
+  const requestOrigin = c.req.header("Origin") || getOrigin(c.req.header("Referer") ?? null);
+  if (!requestOrigin) {
+    log48.warn("CSRF check failed: missing origin", {
+      event: "csrf.check.missing_origin",
+      method: c.req.method,
+      path: c.req.path
+    });
+    return c.json(
+      { error: "CSRF validation failed: missing Origin header" },
+      403
+    );
+  }
+  if (!allowedOrigins.has(requestOrigin)) {
+    const ro = (() => {
+      try {
+        return new URL(requestOrigin).hostname;
+      } catch {
+        return null;
+      }
+    })();
+    if (isDevLocalhost(appUrl) && ro && (ro === "localhost" || ro === "127.0.0.1" || ro === "[::1]")) {
+      return null;
+    }
+    log48.warn("CSRF check failed: origin mismatch", {
+      event: "csrf.check.origin_mismatch",
+      method: c.req.method,
+      path: c.req.path,
+      allowedOrigins: [...allowedOrigins],
+      requestOrigin
+    });
+    return c.json({ error: "CSRF validation failed" }, 403);
+  }
+  return null;
+}
 function csrfProtection() {
   return async (c, next) => {
     if (!STATE_CHANGING_METHODS.has(c.req.method.toUpperCase())) return next();
     if (isActivityPubInbox(c.req.path)) return next();
     if (isBearerApiRequest(c)) return next();
     if (isCookieLessNativeAuthRequest(c)) return next();
-    const appUrl = c.env.APP_URL;
-    const allowedOrigins = buildAllowedOrigins(c.env);
-    const requestOrigin = c.req.header("Origin") || getOrigin(c.req.header("Referer") ?? null);
-    if (!requestOrigin) {
-      log48.warn("CSRF check failed: missing origin", {
-        event: "csrf.check.missing_origin",
-        method: c.req.method,
-        path: c.req.path
-      });
-      return c.json(
-        { error: "CSRF validation failed: missing Origin header" },
-        403
-      );
-    }
-    if (!allowedOrigins.has(requestOrigin)) {
-      const ro = (() => {
-        try {
-          return new URL(requestOrigin).hostname;
-        } catch {
-          return null;
-        }
-      })();
-      if (isDevLocalhost(appUrl) && ro && (ro === "localhost" || ro === "127.0.0.1" || ro === "[::1]")) {
-        return next();
-      }
-      log48.warn("CSRF check failed: origin mismatch", {
-        event: "csrf.check.origin_mismatch",
-        method: c.req.method,
-        path: c.req.path,
-        allowedOrigins: [...allowedOrigins],
-        requestOrigin
-      });
-      return c.json({ error: "CSRF validation failed" }, 403);
-    }
-    return next();
+    return rejectDisallowedOrigin(c) ?? next();
   };
 }
+
+// node_modules/@takosjp/yurucommu-core/src/backend/routes/realtime/index.ts
+init_realtime_hub();
+var realtime = new Hono2();
+realtime.get("/config", (c) => {
+  return c.json({ available: isRealtimeAvailable(c.env) });
+});
+realtime.post("/ticket", async (c) => {
+  const actor = c.get("actor");
+  const sessionKey = c.get("sessionKey");
+  const sessionExpiresAt = c.get("sessionExpiresAt");
+  if (!actor || !sessionKey || !sessionExpiresAt) {
+    return c.json({ error: "unauthorized" }, 401);
+  }
+  if (!isRealtimeAvailable(c.env)) {
+    return c.json({ error: "realtime_unavailable" }, 503);
+  }
+  const ticket = await getRealtimeHub(c.env).mintTicket(actor.ap_id, {
+    sessionKey,
+    sessionExpiresAt
+  });
+  if (!ticket) return c.json({ error: "ticket_mint_failed" }, 500);
+  return c.json({ ticket, actor_ap_id: actor.ap_id });
+});
+realtime.get("/socket", async (c) => {
+  if (!isRealtimeAvailable(c.env)) {
+    return c.json({ error: "realtime_unavailable" }, 503);
+  }
+  const hub = getRealtimeHub(c.env);
+  const actorParam = c.req.query("actor")?.trim();
+  const ticket = c.req.query("ticket")?.trim();
+  const sessionActor = c.get("actor");
+  if (sessionActor) {
+    const rejection = cookieSessionCredential(c) ? rejectDisallowedOrigin(c) : null;
+    if (!rejection) {
+      const sessionKey = c.get("sessionKey");
+      const sessionExpiresAt = c.get("sessionExpiresAt");
+      if (!sessionKey || !sessionExpiresAt) {
+        return c.json({ error: "unauthorized" }, 401);
+      }
+      return hub.upgrade(c.req.raw, sessionActor.ap_id, "session", void 0, {
+        sessionKey,
+        sessionExpiresAt
+      });
+    }
+    if (!actorParam || !ticket) return rejection;
+  }
+  if (actorParam && ticket) {
+    return hub.upgrade(c.req.raw, actorParam, "ticket", ticket);
+  }
+  return c.json({ error: "unauthorized" }, 401);
+});
+var realtime_default = realtime;
 
 // node_modules/@takosjp/yurucommu-core/src/backend/middleware/error-handler.ts
 function getCorrelationId(c) {

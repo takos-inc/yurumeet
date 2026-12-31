@@ -103,7 +103,7 @@ describe("Takosumi relational schema bundle", () => {
   test("bundles every migration shipped by the exact supported Core release", async () => {
     const provenance = await readSchemaBundleProvenance(repositoryRoot);
     const release = currentCoreReleaseSchemaMode(repositoryRoot);
-    expect(["4.3.0", "4.3.1", "4.3.2"]).toContain(release);
+    expect(["4.3.0", "4.3.1", "4.3.2", "4.3.4"]).toContain(release);
     expect(provenance.lockedVersion).toBe(release);
 
     const sourceNames = (await readdir(provenance.migrationDirectory))

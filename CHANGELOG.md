@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.4 - 2026-12-31
+
+- Build the Worker from the published Core/API `4.3.4` pair. No migration is
+  added. When updating from a version before `0.2.3`, follow the update
+  requirements in the `0.2.3` release notes first.
+- Accept signed-in realtime connections only from the app's own origin.
+- Stop using the following lists of locked accounts for recommendations. Some
+  people see fewer suggestions or lower mutual counts.
+
 ## 0.2.3 - 2026-12-31
 
 - **Before updating an instance that already has Takosumi sign-in users**,

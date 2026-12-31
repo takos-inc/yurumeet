@@ -164,7 +164,7 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
         }),
       ),
     );
-    expect(mode).toBe("4.3.2");
+    expect(mode).toBe("4.3.4");
     expect(schemaManifest.files).toEqual(pinnedFiles);
     let previousPath = "";
     for (const file of schemaManifest.files) {

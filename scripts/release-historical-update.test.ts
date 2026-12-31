@@ -306,6 +306,7 @@ describe("synthetic historical OIDC issuer admission", () => {
       }),
     ).toThrow("candidate-core-release-check");
     expect(select("4.3.2")).toEqual({ ...candidate, version: "4.3.2" });
+    expect(select("4.3.4")).toEqual({ ...candidate, version: "4.3.4" });
     expect(() => select("4.3.3")).toThrow("candidate-core-supported-release");
 
     for (const mutate of [
