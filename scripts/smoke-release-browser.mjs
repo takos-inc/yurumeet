@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { useFreshRelayConnections } from "./release-browser-relay.mjs";
 import { Miniflare } from "miniflare";
 import { unstable_readConfig, unstable_splitSqlQuery } from "wrangler";
 import { qualifyBrowserTalk } from "./release-browser-talk.mjs";
@@ -233,6 +234,7 @@ async function smoke(artifact, digest) {
     const { db, schemaSha256, migrationCount } = await phase("migrate", () =>
       migrate(worker),
     );
+    useFreshRelayConnections();
     browser = await chromium.launch({
       executablePath: chromePath(),
       headless: true,
