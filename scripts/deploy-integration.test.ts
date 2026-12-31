@@ -217,7 +217,7 @@ test("target binds exact origin, resource prefix, source and published artifact"
   const good = target();
   const root = readFileSync(resolve(import.meta.dir, "../main.tf"), "utf8");
   const candidatePin =
-    "6cebae0f583b259d7a4de5bd7a716583ffe344e82bc20ca9f7720c7420f048a1";
+    "5af6a1da360e0f2d22b4f3992007cfb6bd3ed664ddf3dfa1d794c5b141eb5218";
   const candidateUrl =
     "https://github.com/takos-inc/yurumeet/releases/download/v0.2.3/worker.js";
   expect(() =>
