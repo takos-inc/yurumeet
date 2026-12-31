@@ -34,7 +34,7 @@ variable "app_url" {
 variable "worker_manifest_url" {
   description = "Public HTTPS URL of the Worker/2.0.0 code manifest JSON (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/9c1494da76d996e11957a5edbd7ed61733cd264c/deploy/takoform-edge-v2/artifacts/worker-manifest.json"
+  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/346439db2a16399081036a0c3b5bc4d23262ef96/deploy/takoform-edge-v2/artifacts/worker-manifest.json"
   nullable    = false
 
   validation {
@@ -51,7 +51,7 @@ variable "worker_manifest_url" {
 variable "worker_manifest_sha256" {
   description = "Lowercase 64-hex SHA-256 digest of the Worker/2.0.0 code manifest JSON bytes."
   type        = string
-  default     = "91cdf759ca88357fdead10fc87c965168819cde5ffdb2f2f6ab7ef742d601b56"
+  default     = "b4c12ef08c61ac8d2966e0b19815f400af7696543eff1192117715005bb71352"
   nullable    = false
 
   validation {
@@ -63,7 +63,7 @@ variable "worker_manifest_sha256" {
 variable "schema_manifest_url" {
   description = "Public HTTPS URL of the SQLiteMigration/2.0.0 manifest JSON (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/9c1494da76d996e11957a5edbd7ed61733cd264c/deploy/takoform-edge-v2/artifacts/schema-manifest.json"
+  default     = "https://raw.githubusercontent.com/takos-inc/yurumeet/346439db2a16399081036a0c3b5bc4d23262ef96/deploy/takoform-edge-v2/artifacts/schema-manifest.json"
   nullable    = false
 
   validation {
@@ -80,7 +80,7 @@ variable "schema_manifest_url" {
 variable "schema_manifest_sha256" {
   description = "Lowercase 64-hex SHA-256 digest of the SQLiteMigration/2.0.0 manifest JSON bytes."
   type        = string
-  default     = "f309ad8af853e35d435d50143bc604555c2bb490d6f977112615bbcfc7d575ee"
+  default     = "93ceb365ac49849979d5741e248ce7cf2e64c676fad04eb7ad204be22cf9fa20"
   nullable    = false
 
   validation {

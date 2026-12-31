@@ -316,8 +316,8 @@ test("checked-in Edge v2 descriptors pin every payload byte to one immutable com
 
 test("verifies generated payload descriptors across the exact local Git A/B commits", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
-  const payloadCommit = "2300db533344c865429beda89d25be25f2652f56";
-  const descriptorCommit = "9c1494da76d996e11957a5edbd7ed61733cd264c";
+  const payloadCommit = "669b113cc4e299c678150d21edfb82f303090f83";
+  const descriptorCommit = "346439db2a16399081036a0c3b5bc4d23262ef96";
   const artifacts = "deploy/takoform-edge-v2/artifacts";
   const payloadBase = `https://raw.githubusercontent.com/takos-inc/yurumeet/${payloadCommit}/${artifacts}/`;
   const scratch = await mkdtemp(join(tmpdir(), "yurumeet-edge-v2-git-a-b-"));
@@ -402,7 +402,7 @@ test("verifies generated payload descriptors across the exact local Git A/B comm
 test("raw GitHub CLI withholds URLs and tfvars until the descriptor commit is verified", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const script = join(root, "scripts/prepare-takoform-edge-v2-artifacts.ts");
-  const payloadCommit = "2300db533344c865429beda89d25be25f2652f56";
+  const payloadCommit = "669b113cc4e299c678150d21edfb82f303090f83";
   const base = `https://raw.githubusercontent.com/takos-inc/yurumeet/${payloadCommit}/deploy/takoform-edge-v2/artifacts/`;
   const scratch = await mkdtemp(
     join(tmpdir(), "yurumeet-edge-v2-cli-pending-"),
