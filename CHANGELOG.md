@@ -2,8 +2,15 @@
 
 ## Unreleased
 
-## 0.2.3 - Release candidate
+## 0.2.3 - 2026-12-31
 
+- **Before updating an instance that already has Takosumi sign-in users**,
+  register the original issuer once in its database, as described in the
+  [Core migration guide](https://github.com/takos-inc/yurucommu-core/blob/v4.3.2/migrations/README.md).
+  Without it, data and current sessions stay intact, but nobody, including the
+  owner, can sign in with Takosumi again after signing out. Leave the instance
+  on its current version if you cannot verify the original issuer or run that
+  statement. New installations need no step.
 - Build the Worker from the published Core/API `4.3.2` pair.
 - Answer `404` for a deleted local account, hide private accounts in the actor
   list from people without a relationship to them, and clear the rows left under
@@ -18,6 +25,8 @@
   them, and keep private media out of shared caches.
 - Limit retained Docker KV data and reject malformed QR contact links.
 - Keep the full QR code and profile identity visible in mobile landscape.
+
+## 0.2.2 - 2026-12-25
 
 - Adopt Core/API 4.2.1. A fresh managed install creates its first owner
   again: since 2026-10-29 Takosumi Accounts adds `app_role` to the signed
