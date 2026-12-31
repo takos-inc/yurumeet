@@ -140,22 +140,32 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
     const pinnedSchema = await readFile(
       new URL("schema-manifest.json", edgeArtifactDir),
     );
-    const pinnedFiles = JSON.parse(pinnedSchema.toString("utf8")).files;
-    expect(pinnedFiles).toHaveLength(40);
-    const suffix =
-      mode === "4.3.1"
-        ? Object.entries(CORE_431_CANDIDATE_MIGRATION_SHA256).map(
-            ([name, digest]) => ({
-              path: "migrations/" + name,
-              url: payloadBase + "migrations/" + name,
-              sha256: digest,
-            }),
-          )
-        : [];
-    // A new candidate must preserve every byte of the previous migration
-    // payloads. A generated manifest cannot change the published reference.
-    expect(schemaManifest.files).toHaveLength(mode === "4.3.0" ? 40 : 42);
-    expect(schemaManifest.files).toEqual([...pinnedFiles, ...suffix]);
+    const pinnedFiles: { path: string; sha256: string; url: string }[] =
+      JSON.parse(pinnedSchema.toString("utf8")).files;
+    expect(pinnedFiles).toHaveLength(42);
+    // A new candidate must preserve every byte of the previous 40 migration
+    // payloads and may only append to them.
+    expect(
+      createHash("sha256")
+        .update(
+          pinnedFiles
+            .slice(0, 40)
+            .map(({ path, sha256 }) => `${path}:${sha256}\n`)
+            .join(""),
+        )
+        .digest("hex"),
+    ).toBe("50ea5c8243d36fea1bd2e1ec8fe2754591c6f8ab53ca8c55775cd4ad458e9f30");
+    expect(pinnedFiles.slice(40)).toEqual(
+      Object.entries(CORE_431_CANDIDATE_MIGRATION_SHA256).map(
+        ([name, digest]) => ({
+          path: "migrations/" + name,
+          url: payloadBase + "migrations/" + name,
+          sha256: digest,
+        }),
+      ),
+    );
+    expect(mode).toBe("4.3.1");
+    expect(schemaManifest.files).toEqual(pinnedFiles);
     let previousPath = "";
     for (const file of schemaManifest.files) {
       expect(Object.keys(file).sort()).toEqual(["path", "sha256", "url"]);
@@ -178,12 +188,8 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
       .update(pinnedSchema)
       .digest("hex");
     expect(variablesTf).toContain(pinnedDigest);
-    if (mode === "4.3.0") {
-      expect(schemaManifestBytes.equals(pinnedSchema)).toBe(true);
-      expect(variablesTf).toContain(result.tfvars.schema_manifest_sha256);
-    } else {
-      expect(result.tfvars.schema_manifest_sha256).not.toBe(pinnedDigest);
-    }
+    expect(schemaManifestBytes.equals(pinnedSchema)).toBe(true);
+    expect(variablesTf).toContain(result.tfvars.schema_manifest_sha256);
 
     const committedWorkerBytes = await readFile(
       new URL(
@@ -310,8 +316,8 @@ test("checked-in Edge v2 descriptors pin every payload byte to one immutable com
 
 test("verifies generated payload descriptors across the exact local Git A/B commits", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
-  const payloadCommit = "9eb3a2a502b564c11f6b7fd5575c43ff4aa4af25";
-  const descriptorCommit = "79a0e7b9cc1c4c7fad391057e8af1c858d5d7220";
+  const payloadCommit = "2300db533344c865429beda89d25be25f2652f56";
+  const descriptorCommit = "9c1494da76d996e11957a5edbd7ed61733cd264c";
   const artifacts = "deploy/takoform-edge-v2/artifacts";
   const payloadBase = `https://raw.githubusercontent.com/takos-inc/yurumeet/${payloadCommit}/${artifacts}/`;
   const scratch = await mkdtemp(join(tmpdir(), "yurumeet-edge-v2-git-a-b-"));
@@ -333,7 +339,7 @@ test("verifies generated payload descriptors across the exact local Git A/B comm
       pathToFileURL(worker),
       pathToFileURL(schema),
     );
-    expect(prepared.files).toHaveLength(43);
+    expect(prepared.files).toHaveLength(45);
 
     const verified = await verifyTakoformEdgeV2GitPublication({
       repoRoot: root,
@@ -396,7 +402,7 @@ test("verifies generated payload descriptors across the exact local Git A/B comm
 test("raw GitHub CLI withholds URLs and tfvars until the descriptor commit is verified", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const script = join(root, "scripts/prepare-takoform-edge-v2-artifacts.ts");
-  const payloadCommit = "9eb3a2a502b564c11f6b7fd5575c43ff4aa4af25";
+  const payloadCommit = "2300db533344c865429beda89d25be25f2652f56";
   const base = `https://raw.githubusercontent.com/takos-inc/yurumeet/${payloadCommit}/deploy/takoform-edge-v2/artifacts/`;
   const scratch = await mkdtemp(
     join(tmpdir(), "yurumeet-edge-v2-cli-pending-"),
