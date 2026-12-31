@@ -60,7 +60,6 @@ function exactHistoricalEntries() {
 
   const suffixNames = Object.keys(CORE_431_CANDIDATE_MIGRATION_SHA256);
   if (
-    mode !== "4.3.1" ||
     currentBundle.entries.length !== 42 ||
     JSON.stringify(
       currentBundle.entries.slice(0, 40).map((entry) => entry.name),
@@ -69,7 +68,7 @@ function exactHistoricalEntries() {
       JSON.stringify(native430Bundle.entries)
   )
     throw new Error(
-      "Core 4.3.1 bundle does not retain the pinned 40-file Core 4.3.0 prefix",
+      `Core ${mode} bundle does not retain the pinned 40-file Core 4.3.0 prefix`,
     );
 
   const migrationDirectory = join(
@@ -88,7 +87,7 @@ function exactHistoricalEntries() {
       !source.equals(Buffer.from(entry.sql, "utf8"))
     )
       throw new Error(
-        `Core 4.3.1 migration bytes differ from the pinned candidate: ${name}`,
+        `Core ${mode} migration bytes differ from the pinned candidate: ${name}`,
       );
   }
   return native430Bundle.entries;

@@ -23,7 +23,7 @@ const packages = ["@takosjp/yurucommu-core", "@takosjp/yurucommu-api"];
 
 // The installed pair may already be the next release. Keep the two synthetic
 // inputs independent and check the real manifest and lock separately below.
-function input(version: "4.3.0" | "4.3.1") {
+function input(version: "4.3.0" | "4.3.1" | "4.3.2") {
   const fixture = {
     packageJson: structuredClone(packageJson),
     lock: structuredClone(lock),
@@ -49,7 +49,7 @@ test("checks the actual frozen Core/API release and the exact installed migratio
         readFileSync(`${repo}/node_modules/${name}/package.json`, "utf8"),
       ).version,
   );
-  expect(["4.3.0", "4.3.1"]).toContain(core);
+  expect(["4.3.0", "4.3.1", "4.3.2"]).toContain(core);
   expect(api).toBe(core);
   expect(currentCoreReleaseSchemaMode(repo)).toBe(core);
   expect(migrations).toHaveLength(core === "4.3.0" ? 40 : 42);
@@ -62,46 +62,51 @@ test("accepts only the 40-migration sequence for a frozen 4.3.0 pair", () => {
   expect(() => selectCoreReleaseSchemaMode(previous)).toThrow();
 });
 
-test("recognizes only an exact paired 4.3.1 candidate with both numbered migrations", () => {
-  const candidate = input("4.3.1");
-  candidate.migrations.push(
-    "0042_scoped_media_staged_references.sql",
-    "0043_takosumi_oidc_issuer.sql",
-  );
-  candidate.migrationDigests = { ...CORE_431_CANDIDATE_MIGRATION_SHA256 };
-  expect(selectCoreReleaseSchemaMode(candidate)).toBe("4.3.1");
-  for (const mutate of [
-    (copy: typeof candidate) => {
-      copy.installed["@takosjp/yurucommu-api"] = "4.3.0";
-    },
-    (copy: typeof candidate) => {
-      copy.lock.packages["@takosjp/yurucommu-core"][0] =
-        "@takosjp/yurucommu-core@4.3.0";
-    },
-    (copy: typeof candidate) => {
-      copy.lock.workspaces[""].dependencies["@takosjp/yurucommu-api"] =
-        "^4.3.0";
-    },
-    (copy: typeof candidate) => {
-      copy.migrations.pop();
-    },
-    (copy: typeof candidate) => {
-      copy.migrations[40] = "0042_takosumi_oidc_issuer.sql";
-    },
-    (copy: typeof candidate) => {
-      copy.migrationDigests["0042_scoped_media_staged_references.sql"] =
-        "0".repeat(64);
-    },
-  ]) {
-    const changed = structuredClone(candidate);
-    mutate(changed);
-    expect(() => selectCoreReleaseSchemaMode(changed)).toThrow();
-  }
-});
+test.each(["4.3.1", "4.3.2"] as const)(
+  "recognizes only an exact paired %s candidate with both numbered migrations",
+  (version) => {
+    const candidate = input(version);
+    candidate.migrations.push(
+      "0042_scoped_media_staged_references.sql",
+      "0043_takosumi_oidc_issuer.sql",
+    );
+    candidate.migrationDigests = { ...CORE_431_CANDIDATE_MIGRATION_SHA256 };
+    expect(selectCoreReleaseSchemaMode(candidate)).toBe(version);
+    for (const mutate of [
+      (copy: typeof candidate) => {
+        copy.installed["@takosjp/yurucommu-api"] = "4.3.0";
+      },
+      (copy: typeof candidate) => {
+        copy.lock.packages["@takosjp/yurucommu-core"][0] =
+          "@takosjp/yurucommu-core@4.3.0";
+      },
+      (copy: typeof candidate) => {
+        copy.lock.workspaces[""].dependencies["@takosjp/yurucommu-api"] =
+          "^4.3.0";
+      },
+      (copy: typeof candidate) => {
+        copy.migrations.pop();
+      },
+      (copy: typeof candidate) => {
+        copy.migrations[40] = "0042_takosumi_oidc_issuer.sql";
+      },
+      (copy: typeof candidate) => {
+        copy.migrationDigests["0042_scoped_media_staged_references.sql"] =
+          "0".repeat(64);
+      },
+    ]) {
+      const changed = structuredClone(candidate);
+      mutate(changed);
+      expect(() => selectCoreReleaseSchemaMode(changed)).toThrow();
+    }
+  },
+);
 
-test("blocks first 4.3.1 code-only promotion without trusted prior-writer stop proof", () => {
+test("blocks first code-only promotion after 4.3.0 without trusted prior-writer stop proof", () => {
   expect(requireCodeOnlyWriterBoundary("4.3.0")).toBeUndefined();
-  expect(() => requireCodeOnlyWriterBoundary("4.3.1")).toThrow(
-    /prior 4\.3\.0 writer was stopped/,
-  );
+  for (const mode of ["4.3.1", "4.3.2"] as const) {
+    expect(() => requireCodeOnlyWriterBoundary(mode)).toThrow(
+      /prior 4\.3\.0 writer was stopped/,
+    );
+  }
 });

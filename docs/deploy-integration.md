@@ -4,7 +4,7 @@
 
 The Store v0.2.2 selection reported for Yurumeet has a matching remote Git tag at `a171874aebbb00dcd0c363a1001ba94a93f541b1`, but the tagged source still declares package version `0.2.0` and its `release.lock.json` contains no v0.2.2 entry. Read-only requests for the v0.2.2 Worker and manifest release assets returned HTTP 404. No artifact pin has been invented. The next source candidate is v0.2.3 and is not tagged or published.
 
-The v0.2.3 candidate uses published Core/API 4.3.1 and 42 migrations. The isolated integration schema executor below still accepts only a Core/API 4.3.0 checkout with 40 migrations and refuses this candidate. Its Edge v2 descriptor URLs and payload URLs use immutable commits and exact byte hashes. Synthetic migration, data-preserving update, and current Core integration-schema checks are local evidence only. No live D1 readback or mutation qualified the v0.2.3 candidate. The retained v0.2.0 / Core 4.2.1 / 35-migration fixture below is a historical baseline.
+The v0.2.3 candidate uses published Core/API 4.3.2 and 42 migrations. The isolated integration schema executor below still accepts only a Core/API 4.3.0 checkout with 40 migrations and refuses this candidate. Its Edge v2 descriptor URLs and payload URLs use immutable commits and exact byte hashes. Synthetic migration, data-preserving update, and current Core integration-schema checks are local evidence only. No live D1 readback or mutation qualified the v0.2.3 candidate. The retained v0.2.0 / Core 4.2.1 / 35-migration fixture below is a historical baseline.
 
 The current code-only preflight reads the active database metadata in a
 single query for the Core prerequisites from 0031 through 0041. The separate

@@ -74,7 +74,7 @@ describe("release version", () => {
     if (currentRelease) return;
     expect(moduleBundleUrl).toBe(expectedAssetUrl);
     expect(moduleBundleDigest).toBe(
-      "5af6a1da360e0f2d22b4f3992007cfb6bd3ed664ddf3dfa1d794c5b141eb5218",
+      "8740c797ca1aebd5867dc294108a8c9710fda413e2145f9c4a22a74b7d62ebdd",
     );
   });
 

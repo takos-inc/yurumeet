@@ -4,7 +4,10 @@
 
 ## 0.2.3 - Release candidate
 
-- Build the Worker from the published Core/API `4.3.1` pair.
+- Build the Worker from the published Core/API `4.3.2` pair.
+- Answer `404` for a deleted local account, hide private accounts in the actor
+  list from people without a relationship to them, and clear the rows left under
+  a freed handle when it is registered again.
 - Add migrations through `0043`, including `0042` (scoped staged-media
   references) and `0043` (Takosumi sign-in issuer). Once those two are applied,
   do not reactivate a Worker built from Core `4.3.0` or earlier on that

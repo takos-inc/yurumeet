@@ -139,7 +139,12 @@ export function selectCandidateCorePins({
     );
     return legacyCore;
   }
-  need(installedCoreVersion === "4.3.1", "candidate-core-supported-release");
+  // Core 4.3.2 ships the migrations and runner that 4.3.1 introduced, byte for
+  // byte, so one set of pins covers both releases.
+  need(
+    ["4.3.1", "4.3.2"].includes(installedCoreVersion),
+    "candidate-core-supported-release",
+  );
   need(
     candidate431?.kind === "yurumeet.historical-v012-431-candidate@v1" &&
       candidate431.version === "4.3.1" &&
@@ -164,6 +169,7 @@ export function selectCandidateCorePins({
   return {
     ...legacyCore,
     ...candidate431,
+    version: installedCoreVersion,
     "0019Sha256": legacyCore["0019Sha256"],
     "0036Sha256": legacyCore["0036Sha256"],
     migrations: [...legacyCore.migrations, ...candidate431.migrations],
@@ -466,7 +472,7 @@ export async function verifyHistoricalInputs({
     undefined,
     "published-core-runner",
   );
-  if (candidateCore.version === "4.3.1") {
+  if (candidateCore.version !== "4.3.0") {
     exactFile(
       resolve(
         REPO,
@@ -1240,7 +1246,7 @@ async function loadPublicRunner(root) {
     undefined,
     "public-runner-before-compile",
   );
-  if (candidateCore.version === "4.3.1") {
+  if (candidateCore.version !== "4.3.0") {
     exactFile(
       resolve(
         REPO,

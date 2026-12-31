@@ -1010,8 +1010,8 @@ function expectSchemaQueries(
 }
 
 describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixtures", () => {
-  if (installedCoreReleaseMode === "4.3.1") {
-    test("refuses the 4.3.1 candidate before Wrangler authentication or Cloudflare requests", async () => {
+  if (installedCoreReleaseMode !== "4.3.0") {
+    test("refuses the current candidate before Wrangler authentication or Cloudflare requests", async () => {
       const result = await createIsolatedDeployFixture({
         candidateRelease: true,
       });
@@ -1021,7 +1021,7 @@ describe("actual Worker deploy entrypoint with isolated Cloudflare API/auth fixt
       expect(commandLines(result)).not.toContain("bun run check");
       expect(commandLines(result)).not.toContain("bun run build:takos-worker");
       expect(result.stdout + result.stderr).toContain(
-        "Core 4.3.1 code-only release is blocked",
+        `Core ${installedCoreReleaseMode} code-only release is blocked`,
       );
     });
   }

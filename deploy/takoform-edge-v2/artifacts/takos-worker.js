@@ -13407,11 +13407,14 @@ function buildErrorMessage(response, error) {
   if (error instanceof Error) return error.message;
   return "delivery_error";
 }
-async function resolveSigningActor(db, actorApId2) {
+async function resolveSigningActor(db, actorApId2, activityType) {
   const actorRow = await db.select({
     apId: actors.apId,
-    privateKeyPem: actors.privateKeyPem
+    privateKeyPem: actors.privateKeyPem,
+    deletedAt: actors.deletedAt
   }).from(actors).where(eq(actors.apId, actorApId2)).get();
+  if (actorRow && actorRow.deletedAt !== null && activityType !== "Delete")
+    return "deleted";
   if (actorRow?.privateKeyPem) {
     return { apId: actorRow.apId, privateKeyPem: actorRow.privateKeyPem };
   }
@@ -13625,13 +13628,22 @@ async function processDeliverEndpoint(db, env, msg, message, bulkhead, deliveryF
     }
     const activity = await db.select({
       rawJson: activities.rawJson,
-      actorApId: activities.actorApId
+      actorApId: activities.actorApId,
+      type: activities.type
     }).from(activities).where(eq(activities.apId, job.activityApId)).get();
     if (!activity) {
       await failJob(db, job.id, "activity_not_found", message, ownership);
       return;
     }
-    const sender = await resolveSigningActor(db, activity.actorApId);
+    const sender = await resolveSigningActor(
+      db,
+      activity.actorApId,
+      activity.type
+    );
+    if (sender === "deleted") {
+      await failJob(db, job.id, "signing_actor_deleted", message, ownership);
+      return;
+    }
     if (!sender) {
       await failJob(db, job.id, "signing_actor_not_found", message, ownership);
       return;
@@ -18674,6 +18686,10 @@ async function loadPostInteractions(db, actorApIdVal, postApIds) {
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/auth-helpers.ts
 init_logger2();
 
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/actor-relationship-cleanup.ts
+init_drizzle_orm();
+init_db2();
+
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/activity-delete-cascade.ts
 init_drizzle_orm();
 init_db2();
@@ -18795,6 +18811,66 @@ function activityDeleteCascadeStatements(db, activityWhere, options = {}) {
 }
 async function deleteActivitiesCascade(db, activityWhere) {
   await runBatch(db, activityDeleteCascadeStatements(db, activityWhere));
+}
+
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/actor-relationship-cleanup.ts
+function severAllFollowStatements(db, apId, guard) {
+  return [
+    db.update(actors).set({ followerCount: sql`${actors.followerCount} - 1` }).where(
+      and(
+        inArray(
+          actors.apId,
+          db.select({ id: follows.followingApId }).from(follows).where(
+            and(
+              eq(follows.followerApId, apId),
+              eq(follows.status, "accepted")
+            )
+          )
+        ),
+        gt(actors.followerCount, 0),
+        guard
+      )
+    ),
+    db.update(actors).set({ followingCount: sql`${actors.followingCount} - 1` }).where(
+      and(
+        inArray(
+          actors.apId,
+          db.select({ id: follows.followerApId }).from(follows).where(
+            and(
+              eq(follows.followingApId, apId),
+              eq(follows.status, "accepted")
+            )
+          )
+        ),
+        gt(actors.followingCount, 0),
+        guard
+      )
+    ),
+    db.delete(follows).where(
+      and(
+        or(eq(follows.followerApId, apId), eq(follows.followingApId, apId)),
+        guard
+      )
+    )
+  ];
+}
+function unregisteredActorRowDeleteStatements(db, apId, claimedPublicKeyPem) {
+  const guard = claimedPublicKeyPem === void 0 ? void 0 : exists(
+    db.select({ one: sql`1` }).from(sql`${actors} AS claimed_actor`).where(
+      sql`claimed_actor.ap_id = ${apId} AND claimed_actor.public_key_pem = ${claimedPublicKeyPem}`
+    )
+  );
+  return [
+    ...severAllFollowStatements(db, apId, guard),
+    db.delete(notificationPushJobs).where(and(eq(notificationPushJobs.actorApId, apId), guard)),
+    db.delete(inbox).where(and(eq(inbox.actorApId, apId), guard)),
+    db.delete(objectRecipients).where(and(eq(objectRecipients.recipientApId, apId), guard)),
+    db.delete(communityInvites).where(and(eq(communityInvites.invitedApId, apId), guard)),
+    db.delete(communityJoinRequests).where(and(eq(communityJoinRequests.actorApId, apId), guard)),
+    ...activityDeleteCascadeStatements(db, eq(activities.actorApId, apId), {
+      guard
+    })
+  ];
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/media-ownership.ts
@@ -19017,10 +19093,7 @@ async function createActor(db, env, opts) {
       () => admissionGuard(revivalDb, guard, () => new OwnerClaimConflictError())
     );
     await runBatch(guarded, [
-      ...activityDeleteCascadeStatements(
-        guarded,
-        and(eq(activities.actorApId, apId), eq(activities.type, "Delete"))
-      ),
+      ...unregisteredActorRowDeleteStatements(guarded, apId),
       guarded.delete(sessions).where(eq(sessions.memberId, apId)),
       guarded.update(actors).set({
         type: "Person",
@@ -19086,23 +19159,43 @@ async function createActor(db, env, opts) {
     const values = Object.keys(getTableColumns(actors)).map(
       (key) => sql`${row[key]}`
     );
-    const claimed = await db.insert(actors).select(sql`select ${sql.join(values, sql`, `)} where ${noLiveOwner(db)}`).returning().get();
+    const claimed = await insertActorAndClearId(
+      db,
+      apId,
+      publicKeyPem,
+      db.insert(actors).select(
+        sql`select ${sql.join(values, sql`, `)} where ${noLiveOwner(db)}`
+      ).returning()
+    );
     if (!claimed) throw new OwnerClaimConflictError();
     return claimed;
   }
-  return await db.insert(actors).values({
+  const created = await insertActorAndClearId(
+    db,
     apId,
-    type: "Person",
-    preferredUsername: opts.username,
-    name: opts.name,
-    iconUrl: opts.iconUrl ?? null,
-    ...actorEndpoints(apId),
     publicKeyPem,
-    privateKeyPem,
-    takosUserId: opts.takosUserId,
-    role: opts.role,
-    ownerActorApId: opts.ownerActorApId ?? null
-  }).returning().get();
+    db.insert(actors).values({
+      apId,
+      type: "Person",
+      preferredUsername: opts.username,
+      name: opts.name,
+      iconUrl: opts.iconUrl ?? null,
+      ...actorEndpoints(apId),
+      publicKeyPem,
+      privateKeyPem,
+      takosUserId: opts.takosUserId,
+      role: opts.role,
+      ownerActorApId: opts.ownerActorApId ?? null
+    }).returning()
+  );
+  return created;
+}
+async function insertActorAndClearId(db, apId, publicKeyPem, insert) {
+  const [rows] = await db.batch([
+    insert,
+    ...unregisteredActorRowDeleteStatements(db, apId, publicKeyPem)
+  ]);
+  return rows[0];
 }
 function noLiveOwner(db) {
   return notExists(
@@ -19932,9 +20025,15 @@ var CallHub = class {
   }
 };
 
-// node_modules/@takosjp/yurucommu-core/src/backend/runtime/call-hub-port.ts
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/live-local-actor.ts
 init_drizzle_orm();
 init_db2();
+function liveLocalActor(...conditions) {
+  return and(notDeleted(actors), ...conditions);
+}
+function liveLocalActorById(apId) {
+  return liveLocalActor(eq(actors.apId, apId));
+}
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/rtc/signal-transport.ts
 init_drizzle_orm();
@@ -20233,7 +20332,7 @@ function createCallHubPort(deps) {
   const loadSigner = async () => {
     if (signer) return signer;
     const row = await deps.db.query.actors.findFirst({
-      where: eq(actors.apId, deps.localActorApId),
+      where: liveLocalActorById(deps.localActorApId),
       columns: { apId: true, privateKeyPem: true }
     });
     if (!row?.privateKeyPem) {
@@ -22370,39 +22469,7 @@ async function teardownActor(db, env, baseUrl, apId, followersUrl, options = {})
     });
     throw err;
   }
-  await db.batch([
-    db.update(actors).set({ followerCount: sql`${actors.followerCount} - 1` }).where(
-      and(
-        inArray(
-          actors.apId,
-          db.select({ id: follows.followingApId }).from(follows).where(
-            and(
-              eq(follows.followerApId, apId),
-              eq(follows.status, "accepted")
-            )
-          )
-        ),
-        gt(actors.followerCount, 0)
-      )
-    ),
-    db.update(actors).set({ followingCount: sql`${actors.followingCount} - 1` }).where(
-      and(
-        inArray(
-          actors.apId,
-          db.select({ id: follows.followerApId }).from(follows).where(
-            and(
-              eq(follows.followingApId, apId),
-              eq(follows.status, "accepted")
-            )
-          )
-        ),
-        gt(actors.followingCount, 0)
-      )
-    ),
-    db.delete(follows).where(
-      or(eq(follows.followerApId, apId), eq(follows.followingApId, apId))
-    )
-  ]);
+  await db.batch(severAllFollowStatements(db, apId));
   await db.delete(blocks).where(or(eq(blocks.blockerApId, apId), eq(blocks.blockedApId, apId)));
   await db.delete(mutes).where(or(eq(mutes.muterApId, apId), eq(mutes.mutedApId, apId)));
   await db.batch([
@@ -23447,7 +23514,7 @@ async function resolveActorApId(db, baseUrl, identifier) {
 }
 async function actorExists(db, apId) {
   const [local, cached] = await Promise.all([
-    db.select({ apId: actors.apId }).from(actors).where(and(eq(actors.apId, apId), sql`${actors.deletedAt} IS NULL`)).get(),
+    db.select({ apId: actors.apId }).from(actors).where(liveLocalActorById(apId)).get(),
     db.select({ apId: actorCache.apId }).from(actorCache).where(eq(actorCache.apId, apId)).get()
   ]);
   return !!(local || cached);
@@ -23469,7 +23536,7 @@ function selectLocalActorProfile(db, apId) {
     fieldsJson: actors.fieldsJson,
     alsoKnownAsJson: actors.alsoKnownAsJson,
     movedTo: actors.movedTo
-  }).from(actors).where(and(eq(actors.apId, apId), notDeleted(actors))).get();
+  }).from(actors).where(liveLocalActorById(apId)).get();
 }
 function selectCachedActorProfile(db, apId) {
   return db.select().from(actorCache).where(eq(actorCache.apId, apId)).get();
@@ -23499,7 +23566,9 @@ async function listFollowRelation(c, direction) {
     operatorActorNotBlockedSql(sql`${follows.followingApId}`)
   );
   const viewer = c.get("actor");
-  const targetRow = await db.select({ isPrivate: actors.isPrivate }).from(actors).where(eq(actors.apId, apId)).get();
+  const targetRow = await db.select({ isPrivate: actors.isPrivate, deletedAt: actors.deletedAt }).from(actors).where(eq(actors.apId, apId)).get();
+  if (targetRow && targetRow.deletedAt !== null)
+    return c.json({ error: "Actor not found" }, 404);
   const remoteRow = targetRow ? void 0 : await db.select({
     isPrivate: sql`CASE
             WHEN json_valid(${actorCache.rawJson})
@@ -24562,6 +24631,21 @@ function fieldsToAttachments(fields) {
   }));
 }
 var actorsRoute = new Hono2();
+function discoverableLocalActor(viewerApId) {
+  const open = eq(actors.isPrivate, 0);
+  if (viewerApId === void 0) return liveLocalActor(open);
+  return liveLocalActor(
+    or(
+      open,
+      eq(actors.apId, viewerApId),
+      eq(actors.ownerActorApId, viewerApId),
+      sql`EXISTS (SELECT 1 FROM ${actors} AS viewer WHERE viewer.ap_id = ${viewerApId}
+        AND viewer.owner_actor_ap_id IN (${actors.apId}, ${actors.ownerActorApId}))`,
+      sql`EXISTS (SELECT 1 FROM ${follows} WHERE ${follows.followerApId} = ${viewerApId}
+        AND ${follows.followingApId} = ${actors.apId} AND ${follows.status} = 'accepted')`
+    )
+  );
+}
 actorsRoute.get(
   "/",
   withCache({
@@ -24583,7 +24667,7 @@ actorsRoute.get(
       followingCount: actors.followingCount,
       postCount: actors.postCount,
       createdAt: actors.createdAt
-    }).from(actors).where(notDeleted(actors)).orderBy(asc(actors.createdAt)).limit(limit).offset(offset);
+    }).from(actors).where(discoverableLocalActor(c.get("actor")?.ap_id)).orderBy(asc(actors.createdAt)).limit(limit).offset(offset);
     return c.json({
       actors: actorsList.map((a) => ({
         ap_id: a.apId,
@@ -25657,7 +25741,7 @@ async function findPendingFollow(db, requesterApId, targetApId) {
   ).get();
 }
 async function handleLocalFollow(c, db, baseUrl, actor, targetApId) {
-  const target = await db.select({ isPrivate: actors.isPrivate }).from(actors).where(eq(actors.apId, targetApId)).get();
+  const target = await db.select({ isPrivate: actors.isPrivate }).from(actors).where(liveLocalActorById(targetApId)).get();
   if (!target) return c.json({ error: "Target actor not found" }, 404);
   if (await actorIsBlockedBy(db, targetApId, actor.ap_id)) {
     return c.json({ error: "Target actor not found" }, 404);
@@ -26121,57 +26205,13 @@ var NULL_AUTHOR = {
   name: null,
   iconUrl: null
 };
-async function batchGetAuthorInfo(db, apIds) {
-  if (apIds.length === 0) return /* @__PURE__ */ new Map();
-  const uniqueApIds = [...new Set(apIds)];
-  const [localActors, cachedActors] = await Promise.all([
-    selectActorDisplayRows(db, "local", uniqueApIds),
-    selectActorDisplayRows(db, "cached", uniqueApIds)
-  ]);
-  const result = /* @__PURE__ */ new Map();
-  for (const a of cachedActors) {
-    result.set(a.apId, {
-      preferredUsername: a.preferredUsername,
-      name: a.name,
-      iconUrl: a.iconUrl
-    });
+async function readPageDetails(db, queries) {
+  const adapter = db;
+  const rows = typeof adapter.batch === "function" ? await adapter.batch(queries) : await Promise.all(queries);
+  if (!Array.isArray(rows) || rows.length !== queries.length || !rows.every(Array.isArray)) {
+    throw new Error("Incomplete timeline lookup");
   }
-  for (const a of localActors) {
-    result.set(a.apId, {
-      preferredUsername: a.preferredUsername,
-      name: a.name,
-      iconUrl: a.iconUrl
-    });
-  }
-  return result;
-}
-async function batchGetInteractionStatus(db, viewerApId, objectApIds) {
-  if (!viewerApId || objectApIds.length === 0) {
-    return {
-      likedSet: /* @__PURE__ */ new Set(),
-      bookmarkedSet: /* @__PURE__ */ new Set(),
-      repostedSet: /* @__PURE__ */ new Set()
-    };
-  }
-  const collect = async (sel) => {
-    const out = /* @__PURE__ */ new Set();
-    for (const chunk of chunkForInClause(objectApIds)) {
-      for (const r of await sel(chunk)) out.add(r.objectApId);
-    }
-    return out;
-  };
-  const [likedSet, bookmarkedSet, repostedSet] = await Promise.all([
-    collect(
-      (ids) => selectViewerPostInteractionRows(db, "like", viewerApId, ids)
-    ),
-    collect(
-      (ids) => selectViewerPostInteractionRows(db, "bookmark", viewerApId, ids)
-    ),
-    collect(
-      (ids) => selectViewerPostInteractionRows(db, "announce", viewerApId, ids)
-    )
-  ]);
-  return { likedSet, bookmarkedSet, repostedSet };
+  return rows;
 }
 function formatPost(p, authorMap, interactions) {
   const author = authorMap.get(p.attributedTo) || NULL_AUTHOR;
@@ -26192,13 +26232,32 @@ function formatPost(p, authorMap, interactions) {
   };
 }
 async function resolveAndFormatPosts(db, posts4, viewerApId) {
-  const authorApIds = posts4.map((p) => p.attributedTo);
-  const postApIds = posts4.map((p) => p.apId);
-  const [authorMap, interactions] = await Promise.all([
-    batchGetAuthorInfo(db, authorApIds),
-    batchGetInteractionStatus(db, viewerApId, postApIds)
-  ]);
-  return posts4.map((p) => formatPost(p, authorMap, interactions));
+  const result = [];
+  for (const page of chunkForInClause(posts4)) {
+    const authors = [...new Set(page.map((post) => post.attributedTo))];
+    const ids = [...new Set(page.map((post) => post.apId))];
+    const actors2 = [
+      selectActorDisplayRows(db, "local", authors),
+      selectActorDisplayRows(db, "cached", authors)
+    ];
+    const [local, cached, liked = [], bookmarked = [], reposted = []] = viewerApId ? await readPageDetails(db, [
+      ...actors2,
+      selectViewerPostInteractionRows(db, "like", viewerApId, ids),
+      selectViewerPostInteractionRows(db, "bookmark", viewerApId, ids),
+      selectViewerPostInteractionRows(db, "announce", viewerApId, ids)
+    ]) : await readPageDetails(db, actors2);
+    const authorMap = /* @__PURE__ */ new Map();
+    for (const actor of cached) authorMap.set(actor.apId, actor);
+    for (const actor of local) authorMap.set(actor.apId, actor);
+    const interactions = {
+      likedSet: new Set(liked.map((row) => row.objectApId)),
+      bookmarkedSet: new Set(bookmarked.map((row) => row.objectApId)),
+      repostedSet: new Set(reposted.map((row) => row.objectApId))
+    };
+    for (const post of page)
+      result.push(formatPost(post, authorMap, interactions));
+  }
+  return result;
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/timeline.ts
@@ -26916,7 +26975,7 @@ async function resolveMentionActorRows(db, localMentions, remoteMentions) {
         (chunk) => db.select({
           apId: actors.apId,
           preferredUsername: actors.preferredUsername
-        }).from(actors).where(inArray(actors.preferredUsername, chunk))
+        }).from(actors).where(liveLocalActor(inArray(actors.preferredUsername, chunk)))
       )
     ).then((rows) => rows.flat()) : [],
     remoteUsernames.length > 0 ? Promise.all(
@@ -35167,8 +35226,8 @@ dm2.post("/user/:encodedApId/messages", async (c) => {
     apId: actors.apId,
     inbox: actors.inbox,
     preferredUsername: actors.preferredUsername
-  }).from(actors).where(eq(actors.apId, otherApId)).get();
-  const cachedActor = !localActor ? await db.select({
+  }).from(actors).where(liveLocalActorById(otherApId)).get();
+  const cachedActor = !localActor && !isLocal(otherApId, baseUrl) ? await db.select({
     apId: actorCache.apId,
     inbox: actorCache.inbox,
     preferredUsername: actorCache.preferredUsername
@@ -36393,7 +36452,9 @@ async function resolveAddressedLocalActors(db, addresses, baseUrl) {
   if (localIris.length === 0) return [];
   return await inChunks(
     localIris,
-    (chunk) => db.query.actors.findMany({ where: inArray(actors.apId, [...chunk]) })
+    (chunk) => db.query.actors.findMany({
+      where: liveLocalActor(inArray(actors.apId, [...chunk]))
+    })
   );
 }
 async function resolveLocalFollowers(db, senderApId, baseUrl, limit) {
@@ -36407,7 +36468,9 @@ async function resolveLocalFollowers(db, senderApId, baseUrl, limit) {
   if (localFollowerApIds.length === 0) return [];
   return await inChunks(
     localFollowerApIds,
-    (chunk) => db.query.actors.findMany({ where: inArray(actors.apId, [...chunk]) })
+    (chunk) => db.query.actors.findMany({
+      where: liveLocalActor(inArray(actors.apId, [...chunk]))
+    })
   );
 }
 async function resolveAddressedRecipients(db, activity, senderApId, baseUrl, followerFanoutLimit) {
@@ -36441,14 +36504,14 @@ async function resolveLocalActorFromObject(database, activity, baseUrl) {
   if (!objectId || !isLocal(objectId, baseUrl)) return null;
   const db = database.getDb();
   const row = await db.query.actors.findFirst({
-    where: eq(actors.apId, objectId)
+    where: liveLocalActorById(objectId)
   });
   return row ?? null;
 }
 async function findLocalActorByApId(database, apId, baseUrl) {
   if (!isLocal(apId, baseUrl)) return null;
   const row = await database.getDb().query.actors.findFirst({
-    where: eq(actors.apId, apId)
+    where: liveLocalActorById(apId)
   });
   return row ?? null;
 }
@@ -38982,7 +39045,7 @@ async function createInboundObject(dependencies, activity, recipient, actor, bas
     notification,
     finalParent
   )) {
-    const locals = await db.select({ apId: actors.apId }).from(actors).where(inArray(actors.apId, chunk));
+    const locals = await db.select({ apId: actors.apId }).from(actors).where(liveLocalActor(inArray(actors.apId, chunk)));
     for (const { apId } of locals) {
       if (await actorSuppressesInteractionFrom(db, apId, actor) || !await canViewerReadObjectFull(db, projected, apId))
         continue;
@@ -39680,7 +39743,7 @@ async function handleFlag(dependencies, activity, actor) {
       and(
         inArray(objects.apId, reportedIds),
         or(
-          sql`EXISTS (SELECT 1 FROM ${actors} WHERE ${actors.apId} = ${objects.attributedTo})`,
+          sql`EXISTS (SELECT 1 FROM ${actors} WHERE ${liveLocalActor(eq(actors.apId, objects.attributedTo))})`,
           sql`EXISTS (
               SELECT 1 FROM ${communities}
               WHERE ${communities.apId} = ${objects.communityApId}
@@ -39689,7 +39752,7 @@ async function handleFlag(dependencies, activity, actor) {
         )
       )
     );
-    const actorTargets = await db.select({ apId: actors.apId }).from(actors).where(inArray(actors.apId, reportedIds));
+    const actorTargets = await db.select({ apId: actors.apId }).from(actors).where(liveLocalActor(inArray(actors.apId, reportedIds)));
     const communityTargets = await db.select({ apId: communities.apId }).from(communities).where(
       and(inArray(communities.apId, reportedIds), notDeleted(communities))
     );
@@ -40354,7 +40417,7 @@ ap.post("/ap/users/:username/inbox", async (c) => {
   const baseUrl = c.env.APP_URL;
   const apId = actorApId(baseUrl, username);
   const recipient = await db.query.actors.findFirst({
-    where: eq(actors.apId, apId)
+    where: liveLocalActorById(apId)
   });
   if (!recipient) return c.json({ error: "Actor not found" }, 404);
   return dispatchInboxActivity(
@@ -40919,7 +40982,7 @@ ap2.get("/ap/users/:username/outbox", async (c) => {
   const username = c.req.param("username");
   const apId = actorApId(c.env.APP_URL, username);
   const actor = await db.query.actors.findFirst({
-    where: eq(actors.apId, apId),
+    where: liveLocalActorById(apId),
     columns: { apId: true, isPrivate: true }
   });
   if (!actor) return c.json({ error: "Actor not found" }, 404);
@@ -40951,7 +41014,7 @@ ap2.get("/ap/users/:username/followers", async (c) => {
   const username = c.req.param("username");
   const apId = actorApId(c.env.APP_URL, username);
   const actor = await db.query.actors.findFirst({
-    where: eq(actors.apId, apId),
+    where: liveLocalActorById(apId),
     columns: { apId: true, isPrivate: true }
   });
   if (!actor) return c.json({ error: "Actor not found" }, 404);
@@ -41061,7 +41124,7 @@ ap2.get("/ap/users/:username/following", async (c) => {
   const username = c.req.param("username");
   const apId = actorApId(c.env.APP_URL, username);
   const actor = await db.query.actors.findFirst({
-    where: eq(actors.apId, apId),
+    where: liveLocalActorById(apId),
     columns: { apId: true, isPrivate: true }
   });
   if (!actor) return c.json({ error: "Actor not found" }, 404);
@@ -41298,9 +41361,8 @@ ap3.get(
       // with different casing than stored (RFC 7033 local-parts are technically
       // case-sensitive but most fediverse software preserves typed casing), and a
       // case-sensitive `eq` would 404 it and break inbound discovery.
-      where: and(
-        sql`lower(${actors.preferredUsername}) = ${username.toLowerCase()}`,
-        notDeleted(actors)
+      where: liveLocalActor(
+        sql`lower(${actors.preferredUsername}) = ${username.toLowerCase()}`
       ),
       columns: { apId: true, preferredUsername: true }
     });
@@ -41351,7 +41413,7 @@ ap3.get(
     const baseUrl = c.env.APP_URL;
     const apId = actorApId(baseUrl, username);
     const actor = await db.query.actors.findFirst({
-      where: and(eq(actors.apId, apId), notDeleted(actors)),
+      where: liveLocalActorById(apId),
       columns: {
         apId: true,
         type: true,
@@ -41607,7 +41669,7 @@ async function fetchFollowList(db, targetApId, direction, limit) {
   if (relatedIds.length === 0) return [];
   const rows = [];
   for (const chunk of chunkForInClause(relatedIds)) {
-    const page = await db.select(ACTOR_SUMMARY_COLUMNS).from(actors).where(inArray(actors.apId, chunk));
+    const page = await db.select(ACTOR_SUMMARY_COLUMNS).from(actors).where(liveLocalActor(inArray(actors.apId, chunk)));
     rows.push(...page);
   }
   return rows;
@@ -41636,11 +41698,10 @@ async function searchUsers(c, input) {
     summary: actors.summary,
     followerCount: actors.followerCount
   }).from(actors).where(
-    and(
+    liveLocalActor(
       // Exclude soft-deleted tombstones (matches the web /search/actors
       // notDeleted filter + the sibling searchPosts/getTrending handlers);
       // otherwise a scrubbed `deleted-<id>` tombstone can surface here.
-      isNull(actors.deletedAt),
       eq(actors.isPrivate, 0),
       operatorActorNotBlockedSql(sql`${actors.apId}`),
       or(
@@ -41731,9 +41792,8 @@ async function getUserProfile(c, input, actor) {
     postCount: actors.postCount,
     isPrivate: actors.isPrivate
   }).from(actors).where(
-    and(
+    liveLocalActor(
       eq(actors.preferredUsername, username),
-      isNull(actors.deletedAt),
       operatorActorNotBlockedSql(sql`${actors.apId}`)
     )
   ).get();
@@ -41932,7 +41992,7 @@ async function handleFollowUser(c, input, actor) {
   const db = c.get("db");
   const username = requireString(input, "username");
   if (!username) return c.json(errRequired("Username"), 400);
-  const target = await db.select().from(actors).where(eq(actors.preferredUsername, username)).get();
+  const target = await db.select().from(actors).where(liveLocalActor(eq(actors.preferredUsername, username))).get();
   if (!target) return c.json(errNotFound("User"), 404);
   if (target.apId === actor.ap_id) {
     return c.json(
@@ -41982,7 +42042,7 @@ async function handleUnfollowUser(c, input, actor) {
   const db = c.get("db");
   const username = requireString(input, "username");
   if (!username) return c.json(errRequired("Username"), 400);
-  const target = await db.select().from(actors).where(eq(actors.preferredUsername, username)).get();
+  const target = await db.select().from(actors).where(liveLocalActor(eq(actors.preferredUsername, username))).get();
   if (!target) return c.json(errNotFound("User"), 404);
   const follow2 = await db.select().from(follows).where(
     and(
@@ -42028,7 +42088,7 @@ async function handleGetFollowList(c, input, actor, direction) {
   const username = requireString(input, "username");
   const limit = toolLimit(input.limit, 20, 50);
   if (!username) return c.json(errRequired("Username"), 400);
-  const target = await db.select().from(actors).where(eq(actors.preferredUsername, username)).get();
+  const target = await db.select().from(actors).where(liveLocalActor(eq(actors.preferredUsername, username))).get();
   if (!target) return c.json(errNotFound("User"), 404);
   if (target.isPrivate && actor?.ap_id !== target.apId) {
     const count3 = direction === "followers" ? target.followerCount : target.followingCount;
@@ -42057,7 +42117,7 @@ async function handleSendDm(c, input, actor) {
       400
     );
   }
-  const target = await db.select({ apId: actors.apId }).from(actors).where(eq(actors.preferredUsername, recipient)).get();
+  const target = await db.select({ apId: actors.apId }).from(actors).where(liveLocalActor(eq(actors.preferredUsername, recipient))).get();
   if (!target) return c.json(errNotFound("Recipient"), 404);
   const blockedBy = await db.select({ blockerApId: blocks.blockerApId }).from(blocks).where(
     and(
@@ -43706,8 +43766,6 @@ pushers.delete("/", async (c) => {
 var notification_pushers_default = pushers;
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/rtc/index.ts
-init_drizzle_orm();
-init_db2();
 init_activitypub_actor_identity();
 init_blocklist();
 init_personal_actor_moderation();
@@ -43745,11 +43803,10 @@ rtc.post("/ap/rtc/signal", async (c) => {
   }
   const canonicalEnvelope = { ...envelope, from: canonicalFrom };
   const local = await db.query.actors.findFirst({
-    where: eq(actors.apId, canonicalEnvelope.to),
-    columns: { apId: true, deletedAt: true }
+    where: liveLocalActorById(canonicalEnvelope.to),
+    columns: { apId: true }
   });
-  if (!local || local.deletedAt !== null)
-    return c.json({ error: "unknown_recipient" }, 404);
+  if (!local) return c.json({ error: "unknown_recipient" }, 404);
   if (await isActorBlockedStrict(db, canonicalFrom) || await personalActorIsBlockedBy(db, canonicalEnvelope.to, canonicalFrom))
     return c.body(null, 204);
   await getSignalingHub(c.env).deliver(canonicalEnvelope.to, canonicalEnvelope);

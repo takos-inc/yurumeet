@@ -14,6 +14,12 @@ const expectedSuffix = {
     "0042_scoped_media_staged_references.sql",
     "0043_takosumi_oidc_issuer.sql",
   ],
+  "4.3.2": [
+    "0040_delivery_endpoint_recovery.sql",
+    "0041_call_sessions_actor_scope.sql",
+    "0042_scoped_media_staged_references.sql",
+    "0043_takosumi_oidc_issuer.sql",
+  ],
 };
 export const CORE_431_CANDIDATE_MIGRATION_SHA256 = {
   "0042_scoped_media_staged_references.sql":
@@ -44,7 +50,7 @@ export function selectCoreReleaseSchemaMode({
     if (
       typeof spec !== "string" ||
       spec !== lockSpec ||
-      !/^\^4\.3\.[01]$/u.test(spec) ||
+      !/^\^4\.3\.[0-2]$/u.test(spec) ||
       !Object.hasOwn(expectedSuffix, version ?? "") ||
       installed?.[name] !== version ||
       Number(spec.slice(5)) > Number(version.slice(4)) ||
@@ -67,13 +73,13 @@ export function selectCoreReleaseSchemaMode({
       "Core/API release or installed migration sequence is incomplete",
     );
   if (
-    versions[0] === "4.3.1" &&
+    versions[0] !== "4.3.0" &&
     Object.entries(CORE_431_CANDIDATE_MIGRATION_SHA256).some(
       ([name, sha256]) => migrationDigests?.[name] !== sha256,
     )
   )
     throw new Error(
-      "Core 4.3.1 migration SQL differs from the reviewed candidate bytes",
+      `Core ${versions[0]} migration SQL differs from the reviewed candidate bytes`,
     );
   return versions[0];
 }
@@ -117,10 +123,10 @@ export function currentCoreReleaseSchemaMode(repo) {
 // proof that the 4.3.0 writer was stopped before 0042/0043, and its D1 reads
 // are not atomic with that writer. A caller-provided flag cannot close this
 // boundary. Use an owner activation path with independently verified writer
-// quiescence before enabling the first 4.3.1 Worker.
+// quiescence before enabling the first Worker built on 4.3.1 or later.
 export function requireCodeOnlyWriterBoundary(mode) {
   if (mode === "4.3.0") return;
   throw new Error(
-    "Core 4.3.1 code-only release is blocked: no trusted proof that the prior 4.3.0 writer was stopped before migrations 0042/0043; use an owner activation path with verified writer quiescence",
+    `Core ${mode} code-only release is blocked: no trusted proof that the prior 4.3.0 writer was stopped before migrations 0042/0043; use an owner activation path with verified writer quiescence`,
   );
 }

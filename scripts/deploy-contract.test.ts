@@ -86,7 +86,7 @@ describe("deploy contract", () => {
     expect(worker?.obligations.provenance).toContain("migration 0030");
     expect(worker?.obligations.provenance).toContain("migration 0031–0041");
     expect(worker?.obligations.provenance).toContain(
-      "refuses 4.3.1 in this code-only surface",
+      "refuses 4.3.1 and later in this code-only surface",
     );
     expect(worker?.obligations.provenance).toContain(
       "no 0043 issuer-custody table or ledger",

@@ -305,7 +305,8 @@ describe("synthetic historical OIDC issuer admission", () => {
         blockers: ["core_api.release_mismatch"],
       }),
     ).toThrow("candidate-core-release-check");
-    expect(() => select("4.3.2")).toThrow("candidate-core-supported-release");
+    expect(select("4.3.2")).toEqual({ ...candidate, version: "4.3.2" });
+    expect(() => select("4.3.3")).toThrow("candidate-core-supported-release");
 
     for (const mutate of [
       (copy: typeof candidate431Pins) => {
