@@ -1,7 +1,7 @@
 import { createHash, webcrypto } from "node:crypto";
+import { rateResetWaitMs } from "./release-browser-rate-limit.mjs";
 
 const TIMEOUT = 20_000;
-const RATE_WAIT_MAX = 60_000;
 const PASSWORD = "local-yurumeet-logout-outcome-fixture";
 
 function need(ok, label) {
@@ -38,7 +38,6 @@ async function bounded(promise, label, timeout = TIMEOUT) {
 }
 
 async function rateCapacity(page, origin) {
-  const deadline = Date.now() + RATE_WAIT_MAX;
   let waited = false;
   let waitMs = 0;
   while (true) {
@@ -64,20 +63,7 @@ async function rateCapacity(page, origin) {
       if (remaining >= 19) return { remaining, resetAt: reset, waitMs };
     }
     need(!waited, "single-readonly-provider-retry-confirms-fresh-window");
-    const now = Date.now();
-    const untilReset = Math.max(1, reset * 1000 - now);
-    // Core rounds resetAt up to an integer second. A valid 60 s window can
-    // therefore advertise a slightly later ceiling. Cap the wait at 60 s and
-    // require the second read to prove fresh capacity; never reset KV or limits.
-    need(
-      untilReset <= RATE_WAIT_MAX + 1_000 && deadline > now,
-      "public-reset-within-one-window-and-rounding-ceiling",
-    );
-    waitMs = Math.min(untilReset, deadline - now);
-    need(
-      waitMs > 0 && waitMs <= RATE_WAIT_MAX,
-      "bounded-wait-for-auth-rate-window",
-    );
+    waitMs = rateResetWaitMs(reset);
     waited = true;
     await new Promise((resolve) => setTimeout(resolve, waitMs));
   }

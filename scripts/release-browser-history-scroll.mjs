@@ -1,13 +1,13 @@
 // Local Chrome + native Worker/D1 proof for an older-page response that lands
 // after the reader has switched communities. All successful responses are real.
+import { rateResetWaitMs } from "./release-browser-rate-limit.mjs";
+
 const fail = (message) => new Error(`history-scroll ${message}`);
 const expect = (value, message) => {
   if (!value) throw fail(message);
 };
-const RATE_WAIT_MAX = 60_000;
 
 async function authCapacity(page, origin) {
-  const deadline = Date.now() + RATE_WAIT_MAX;
   let firstStatus;
   let waitMs = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -42,19 +42,7 @@ async function authCapacity(page, origin) {
       attempt === 0,
       `public auth capacity still insufficient after one read-only retry (${status}, remaining ${remaining})`,
     );
-    const now = Date.now();
-    const untilReset = Math.max(1, reset * 1000 - now);
-    // Core rounds resetAt up to an integer second; allow that rounding in
-    // the shape check, while the actual wait remains capped at 60 seconds.
-    expect(
-      untilReset <= RATE_WAIT_MAX + 1_000 && deadline > now,
-      `public auth reset exceeds one window (${status}, remaining ${remaining})`,
-    );
-    waitMs = Math.min(untilReset, deadline - now);
-    expect(
-      waitMs > 0 && waitMs <= RATE_WAIT_MAX,
-      `public auth reset wait invalid (${waitMs}ms)`,
-    );
+    waitMs = rateResetWaitMs(reset);
     await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
   throw fail("public auth capacity retry did not complete");

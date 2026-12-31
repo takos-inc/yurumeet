@@ -1,7 +1,7 @@
 import { createHash, randomUUID, webcrypto } from "node:crypto";
+import { rateResetWaitMs } from "./release-browser-rate-limit.mjs";
 
 const TIMEOUT = 20_000;
-const RATE_WAIT_MAX = 60_000;
 const PASSWORD = "local-yurumeet-bookmark-fixture";
 const SESSION_SALT = "yurumeet-bookmarks-session-salt-fixture";
 let stage = "entry";
@@ -49,7 +49,6 @@ async function waitUntilEnabled(locator, label) {
 }
 
 async function rateCapacity(page, origin) {
-  const deadline = Date.now() + RATE_WAIT_MAX;
   let waited = false;
   while (true) {
     const response = await page.request.get(`${origin}/api/auth/providers`, {
@@ -73,14 +72,7 @@ async function rateCapacity(page, origin) {
       if (remaining >= 19) return { remaining, resetAt: reset, waited };
     }
     need(!waited, "one-readonly-reset-wait-only");
-    const waitMs = Math.min(
-      Math.max(1, reset * 1000 - Date.now() + 150),
-      deadline - Date.now(),
-    );
-    need(
-      waitMs > 0 && waitMs <= RATE_WAIT_MAX && Date.now() + waitMs <= deadline,
-      "public-reset-within-60-second-bound",
-    );
+    const waitMs = rateResetWaitMs(reset);
     waited = true;
     await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
