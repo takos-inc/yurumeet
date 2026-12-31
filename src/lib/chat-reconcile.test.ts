@@ -1,4 +1,18 @@
 import { expect, mock, test } from "bun:test";
+// Bun compiles the imported .tsx with the automatic JSX runtime, which solid-js
+// does not implement (Vite uses Solid's own compiler). Nothing here renders, so
+// any accidental JSX evaluation must fail loudly.
+const unexpectedJsx = () => {
+  throw new Error("this test must not evaluate JSX");
+};
+for (const runtime of ["solid-js/jsx-runtime", "solid-js/jsx-dev-runtime"]) {
+  mock.module(runtime, () => ({
+    Fragment: unexpectedJsx,
+    jsx: unexpectedJsx,
+    jsxDEV: unexpectedJsx,
+    jsxs: unexpectedJsx,
+  }));
+}
 // Reconciliation is pure; the router initializes browser state at import time.
 mock.module("@solidjs/router", () => ({
   useLocation: () => ({}),
