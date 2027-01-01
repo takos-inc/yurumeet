@@ -442,7 +442,7 @@ test("the native historical adapter only accepts a real 4.3.0 application checko
     expect((await qualified).applyMigrations).toBeFunction();
     return;
   }
-  expect(versions[0]).toBe("4.3.4");
+  expect(versions[0]).toBe("4.3.5");
   await expect(qualified).rejects.toThrow(
     "installed Core/API versions are not the qualified 4.3.0 release",
   );

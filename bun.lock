@@ -6,8 +6,8 @@
       "name": "@takosjp/yurumeet",
       "dependencies": {
         "@solidjs/router": "^0.15.0",
-        "@takosjp/yurucommu-api": "^4.3.4",
-        "@takosjp/yurucommu-core": "^4.3.4",
+        "@takosjp/yurucommu-api": "^4.3.5",
+        "@takosjp/yurucommu-core": "^4.3.5",
         "html5-qrcode": "^2.3.8",
         "qrcode-generator": "^2.0.4",
         "solid-js": "^1.9.0",
@@ -290,9 +290,9 @@
 
     "@takosjp/takosumi-contract": ["@takosjp/takosumi-contract@1.0.0", "", {}, "sha512-WfXEi14+mKSoZJxYYcb9CcYQ9A0MyQquG2nFRyT8nO3v+nxHtkA3LfXdTRcgBd2+T0lVsG2TM1o3V9XcbRYZOg=="],
 
-    "@takosjp/yurucommu-api": ["@takosjp/yurucommu-api@4.3.4", "", {}, "sha512-CaheKSjLAHhKpPm/vSOABxRyu5RWFWfKricGPxgQkHafnL7jzFXleGsHOSMqvO6eLwFozIJaQY+mExpEIQ0f+A=="],
+    "@takosjp/yurucommu-api": ["@takosjp/yurucommu-api@4.3.5", "", {}, "sha512-WYRO4P594CI+Fuk9wjGzP1P7mdz7eBjgWkR+KvieowIfFZg09XUiPF/HYjDAK942h1RdU0JrIWGeThCZkfcxNg=="],
 
-    "@takosjp/yurucommu-core": ["@takosjp/yurucommu-core@4.3.4", "", { "dependencies": { "@cloudflare/workers-types": "^4.20260420.1", "@libsql/client": "^0.17.0", "@takosjp/takosumi-contract": "^1.0.0", "drizzle-orm": "^0.45.1", "fdir": "^6.5.0", "hono": "^4.12.9", "picomatch": "^4.0.4", "tinyglobby": "^0.2.16" } }, "sha512-W2B7MOjIIxsKAg4oAWamLRFqRir7yYeTt0cGKLHdjNdMv9ilGbf1wOmhYIHptuq8MZNCaOdeH8M1PZ/BiS7TBA=="],
+    "@takosjp/yurucommu-core": ["@takosjp/yurucommu-core@4.3.5", "", { "dependencies": { "@cloudflare/workers-types": "^4.20260420.1", "@libsql/client": "^0.17.0", "@takosjp/takosumi-contract": "^1.0.0", "drizzle-orm": "^0.45.1", "fdir": "^6.5.0", "hono": "^4.12.9", "picomatch": "^4.0.4", "tinyglobby": "^0.2.16" } }, "sha512-J6YsZPBXHRwZR5b61UuQLUhCRO+NON63Pig64No7JDtRt8DVHlvZ2aiBlENR9Aedjs6XQ1tQkjXcq1+fiFYt9Q=="],
 
     "@types/babel__core": ["@types/babel__core@7.20.5", "", { "dependencies": { "@babel/parser": "^7.20.7", "@babel/types": "^7.20.7", "@types/babel__generator": "*", "@types/babel__template": "*", "@types/babel__traverse": "*" } }, "sha512-qoQprZvz5wQFJwMDqeseRXWv3rqMvhgpbXFfVyWhbx9X47POIA6i/+dXefEmZKoAgOaTdaIgNSMqMIU61yRyzA=="],
 

@@ -26,6 +26,13 @@ const expectedSuffix = {
     "0042_scoped_media_staged_references.sql",
     "0043_takosumi_oidc_issuer.sql",
   ],
+  "4.3.5": [
+    "0040_delivery_endpoint_recovery.sql",
+    "0041_call_sessions_actor_scope.sql",
+    "0042_scoped_media_staged_references.sql",
+    "0043_takosumi_oidc_issuer.sql",
+    "0044_former_recipient_names.sql",
+  ],
 };
 export const CORE_431_CANDIDATE_MIGRATION_SHA256 = {
   "0042_scoped_media_staged_references.sql":
@@ -33,6 +40,19 @@ export const CORE_431_CANDIDATE_MIGRATION_SHA256 = {
   "0043_takosumi_oidc_issuer.sql":
     "ab4b6be5717d869d99b6f54d27486578845db8177740757d3c4706a876fc2223",
 };
+export const CORE_435_CANDIDATE_MIGRATION_SHA256 = {
+  ...CORE_431_CANDIDATE_MIGRATION_SHA256,
+  "0044_former_recipient_names.sql":
+    "3ebbd26613e0f5fe3a49cd37d8d4860e93de265fffaee58b2093f978341e139f",
+};
+
+// The reviewed migrations a release ships after the 40 files of Core 4.3.0.
+export function candidateMigrationSha256(version) {
+  if (version === "4.3.0") return {};
+  return version === "4.3.5"
+    ? CORE_435_CANDIDATE_MIGRATION_SHA256
+    : CORE_431_CANDIDATE_MIGRATION_SHA256;
+}
 
 // Only source, frozen registry lock, and the packages used by the build choose
 // the schema mode. No CLI argument, environment variable or target setting can
@@ -56,7 +76,7 @@ export function selectCoreReleaseSchemaMode({
     if (
       typeof spec !== "string" ||
       spec !== lockSpec ||
-      !/^\^4\.3\.[0-24]$/u.test(spec) ||
+      !/^\^4\.3\.[0-245]$/u.test(spec) ||
       !Object.hasOwn(expectedSuffix, version ?? "") ||
       installed?.[name] !== version ||
       Number(spec.slice(5)) > Number(version.slice(4)) ||
@@ -68,10 +88,11 @@ export function selectCoreReleaseSchemaMode({
       );
     versions.push(version);
   }
+  const candidateMigrations = candidateMigrationSha256(versions[0]);
   if (
     versions[0] !== versions[1] ||
     !Array.isArray(migrations) ||
-    migrations.length !== (versions[0] === "4.3.0" ? 40 : 42) ||
+    migrations.length !== 40 + Object.keys(candidateMigrations).length ||
     migrations.slice(-expectedSuffix[versions[0]].length).join("\n") !==
       expectedSuffix[versions[0]].join("\n")
   )
@@ -79,8 +100,7 @@ export function selectCoreReleaseSchemaMode({
       "Core/API release or installed migration sequence is incomplete",
     );
   if (
-    versions[0] !== "4.3.0" &&
-    Object.entries(CORE_431_CANDIDATE_MIGRATION_SHA256).some(
+    Object.entries(candidateMigrations).some(
       ([name, sha256]) => migrationDigests?.[name] !== sha256,
     )
   )
@@ -113,7 +133,7 @@ export function currentCoreReleaseSchemaMode(repo) {
     migrationDigests: Object.fromEntries(
       migrations
         .filter((name) =>
-          Object.hasOwn(CORE_431_CANDIDATE_MIGRATION_SHA256, name),
+          Object.hasOwn(CORE_435_CANDIDATE_MIGRATION_SHA256, name),
         )
         .map((name) => [
           name,

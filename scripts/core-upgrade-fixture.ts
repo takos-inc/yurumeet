@@ -8,7 +8,7 @@ import {
   CORE_UPGRADE_SCHEMA_QUERY,
 } from "./core-upgrade-schema.mjs";
 import {
-  CORE_431_CANDIDATE_MIGRATION_SHA256,
+  candidateMigrationSha256,
   currentCoreReleaseSchemaMode,
 } from "./core-release-schema-mode.mjs";
 import { native430Fixture } from "./native-430-fixture.ts";
@@ -58,9 +58,10 @@ function exactHistoricalEntries() {
     return native430Bundle.entries;
   }
 
-  const suffixNames = Object.keys(CORE_431_CANDIDATE_MIGRATION_SHA256);
+  const suffixDigests = candidateMigrationSha256(mode);
+  const suffixNames = Object.keys(suffixDigests);
   if (
-    currentBundle.entries.length !== 42 ||
+    currentBundle.entries.length !== 40 + suffixNames.length ||
     JSON.stringify(
       currentBundle.entries.slice(0, 40).map((entry) => entry.name),
     ) !== JSON.stringify(native430Bundle.entries.map((entry) => entry.name)) ||
@@ -76,7 +77,7 @@ function exactHistoricalEntries() {
     "node_modules/@takosjp/yurucommu-core/migrations",
   );
   for (const [index, name] of suffixNames.entries()) {
-    const expected = CORE_431_CANDIDATE_MIGRATION_SHA256[name];
+    const expected = suffixDigests[name];
     const entry = currentBundle.entries[40 + index];
     const source = readFileSync(join(migrationDirectory, name));
     if (

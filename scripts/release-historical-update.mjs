@@ -53,6 +53,14 @@ const CORE_431_MIGRATION_SUFFIX = [
     bytes: 311,
   },
 ];
+// Core 4.3.5 adds one migration to the 4.3.1 set.
+const CORE_435_MIGRATION_SUFFIX = [
+  {
+    name: "0044_former_recipient_names.sql",
+    sha256: "3ebbd26613e0f5fe3a49cd37d8d4860e93de265fffaee58b2093f978341e139f",
+    bytes: 6295,
+  },
+];
 const CORE_431_RUNNER_SHA256 =
   "f2141dc3c1e1349e7569a59b11c0e433b3bad2a26f8af867d4018d7bc7e7e3b8";
 const CORE_431_MIGRATION_SQL_RESULT_SHA256 =
@@ -139,10 +147,10 @@ export function selectCandidateCorePins({
     );
     return legacyCore;
   }
-  // Core 4.3.2 and 4.3.4 ship the migrations and runner that 4.3.1 introduced,
-  // byte for byte, so one set of pins covers these releases.
+  // Core 4.3.2, 4.3.4 and 4.3.5 ship the migrations and runner that 4.3.1
+  // introduced, byte for byte, so one set of pins covers these releases.
   need(
-    ["4.3.1", "4.3.2", "4.3.4"].includes(installedCoreVersion),
+    ["4.3.1", "4.3.2", "4.3.4", "4.3.5"].includes(installedCoreVersion),
     "candidate-core-supported-release",
   );
   need(
@@ -166,13 +174,20 @@ export function selectCandidateCorePins({
         "0041_call_sessions_actor_scope.sql",
     "candidate-core-431-pins",
   );
+  const laterMigrations =
+    installedCoreVersion === "4.3.5" ? CORE_435_MIGRATION_SUFFIX : [];
   return {
     ...legacyCore,
     ...candidate431,
     version: installedCoreVersion,
+    migrationCount: candidate431.migrationCount + laterMigrations.length,
     "0019Sha256": legacyCore["0019Sha256"],
     "0036Sha256": legacyCore["0036Sha256"],
-    migrations: [...legacyCore.migrations, ...candidate431.migrations],
+    migrations: [
+      ...legacyCore.migrations,
+      ...candidate431.migrations,
+      ...laterMigrations,
+    ],
   };
 }
 

@@ -32,11 +32,11 @@ import type {
 
 const repo = new URL("../", import.meta.url).pathname;
 const coreVersion = currentCoreReleaseSchemaMode(repo);
-const expectedMigrationCount = coreVersion === "4.3.0" ? 40 : 42;
+const expectedMigrationCount = coreVersion === "4.3.0" ? 40 : 43;
 const expectedSchemaHash =
   coreVersion === "4.3.0"
     ? "d466743c90ee8cfd34432ed3318c9b6f57030ae6121b348a7f98cd524181bc7b"
-    : "771c4e64109b641cb269192687fd187550a79fcf752e59f3c2bfa2f0ff45987d";
+    : "195d32acb91aa9a49d8c73661380b6df3a9ce23c2c03f48002be80443f76688e";
 const temporaryDirectories: string[] = [];
 const smokeChildDeadlineMs = 30_000;
 // The normal smoke prepares one closed D1 seed and runs five

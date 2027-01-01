@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import {
   currentCoreReleaseSchemaMode,
   requireCodeOnlyWriterBoundary,
-  CORE_431_CANDIDATE_MIGRATION_SHA256,
+  CORE_435_CANDIDATE_MIGRATION_SHA256,
+  candidateMigrationSha256,
   selectCoreReleaseSchemaMode,
 } from "./core-release-schema-mode.mjs";
 
@@ -23,13 +24,13 @@ const packages = ["@takosjp/yurucommu-core", "@takosjp/yurucommu-api"];
 
 // The installed pair may already be the next release. Keep the two synthetic
 // inputs independent and check the real manifest and lock separately below.
-function input(version: "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4") {
+function input(version: "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4" | "4.3.5") {
   const fixture = {
     packageJson: structuredClone(packageJson),
     lock: structuredClone(lock),
     installed: {} as Record<string, string>,
     migrations: migrations.filter(
-      (name) => !Object.hasOwn(CORE_431_CANDIDATE_MIGRATION_SHA256, name),
+      (name) => !Object.hasOwn(CORE_435_CANDIDATE_MIGRATION_SHA256, name),
     ),
     migrationDigests: {} as Record<string, string>,
   };
@@ -49,10 +50,12 @@ test("checks the actual frozen Core/API release and the exact installed migratio
         readFileSync(`${repo}/node_modules/${name}/package.json`, "utf8"),
       ).version,
   );
-  expect(["4.3.0", "4.3.1", "4.3.2", "4.3.4"]).toContain(core);
+  expect(["4.3.0", "4.3.1", "4.3.2", "4.3.4", "4.3.5"]).toContain(core);
   expect(api).toBe(core);
   expect(currentCoreReleaseSchemaMode(repo)).toBe(core);
-  expect(migrations).toHaveLength(core === "4.3.0" ? 40 : 42);
+  expect(migrations).toHaveLength(
+    40 + Object.keys(candidateMigrationSha256(core)).length,
+  );
 });
 
 test("accepts only the 40-migration sequence for a frozen 4.3.0 pair", () => {
@@ -62,15 +65,16 @@ test("accepts only the 40-migration sequence for a frozen 4.3.0 pair", () => {
   expect(() => selectCoreReleaseSchemaMode(previous)).toThrow();
 });
 
-test.each(["4.3.1", "4.3.2", "4.3.4"] as const)(
-  "recognizes only an exact paired %s candidate with both numbered migrations",
+test.each(["4.3.1", "4.3.2", "4.3.4", "4.3.5"] as const)(
+  "recognizes only an exact paired %s candidate with every numbered migration",
   (version) => {
     const candidate = input(version);
     candidate.migrations.push(
       "0042_scoped_media_staged_references.sql",
       "0043_takosumi_oidc_issuer.sql",
+      ...(version === "4.3.5" ? ["0044_former_recipient_names.sql"] : []),
     );
-    candidate.migrationDigests = { ...CORE_431_CANDIDATE_MIGRATION_SHA256 };
+    candidate.migrationDigests = { ...candidateMigrationSha256(version) };
     expect(selectCoreReleaseSchemaMode(candidate)).toBe(version);
     for (const mutate of [
       (copy: typeof candidate) => {
@@ -94,6 +98,12 @@ test.each(["4.3.1", "4.3.2", "4.3.4"] as const)(
         copy.migrationDigests["0042_scoped_media_staged_references.sql"] =
           "0".repeat(64);
       },
+      (copy: typeof candidate) => {
+        copy.migrationDigests[copy.migrations.at(-1)!] = "0".repeat(64);
+      },
+      (copy: typeof candidate) => {
+        copy.migrations.push("0045_unreviewed.sql");
+      },
     ]) {
       const changed = structuredClone(candidate);
       mutate(changed);
@@ -104,7 +114,7 @@ test.each(["4.3.1", "4.3.2", "4.3.4"] as const)(
 
 test("blocks first code-only promotion after 4.3.0 without trusted prior-writer stop proof", () => {
   expect(requireCodeOnlyWriterBoundary("4.3.0")).toBeUndefined();
-  for (const mode of ["4.3.1", "4.3.2", "4.3.4"] as const) {
+  for (const mode of ["4.3.1", "4.3.2", "4.3.4", "4.3.5"] as const) {
     expect(() => requireCodeOnlyWriterBoundary(mode)).toThrow(
       /prior 4\.3\.0 writer was stopped/,
     );

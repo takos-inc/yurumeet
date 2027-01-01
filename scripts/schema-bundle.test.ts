@@ -26,7 +26,7 @@ import {
   TAKOFORM_MIGRATION_OVERRIDES,
 } from "./generate-schema-bundle";
 import {
-  CORE_431_CANDIDATE_MIGRATION_SHA256,
+  candidateMigrationSha256,
   currentCoreReleaseSchemaMode,
 } from "./core-release-schema-mode.mjs";
 
@@ -103,7 +103,7 @@ describe("Takosumi relational schema bundle", () => {
   test("bundles every migration shipped by the exact supported Core release", async () => {
     const provenance = await readSchemaBundleProvenance(repositoryRoot);
     const release = currentCoreReleaseSchemaMode(repositoryRoot);
-    expect(["4.3.0", "4.3.1", "4.3.2", "4.3.4"]).toContain(release);
+    expect(["4.3.0", "4.3.1", "4.3.2", "4.3.4", "4.3.5"]).toContain(release);
     expect(provenance.lockedVersion).toBe(release);
 
     const sourceNames = (await readdir(provenance.migrationDirectory))
@@ -119,12 +119,15 @@ describe("Takosumi relational schema bundle", () => {
             ],
           }
         : {
-            count: 42,
+            count: release === "4.3.5" ? 43 : 42,
             suffix: [
               "0040_delivery_endpoint_recovery.sql",
               "0041_call_sessions_actor_scope.sql",
               "0042_scoped_media_staged_references.sql",
               "0043_takosumi_oidc_issuer.sql",
+              ...(release === "4.3.5"
+                ? ["0044_former_recipient_names.sql"]
+                : []),
             ],
           };
     expect(sourceNames).toHaveLength(expected.count);
@@ -132,16 +135,12 @@ describe("Takosumi relational schema bundle", () => {
     expect(bundle.entries).toHaveLength(expected.count);
     expect(bundle.entries.map((entry) => entry.name)).toEqual(sourceNames);
 
-    if (release !== "4.3.0") {
-      for (const [name, digest] of Object.entries(
-        CORE_431_CANDIDATE_MIGRATION_SHA256,
-      )) {
-        const entry = bundle.entries.find(
-          (candidate) => candidate.name === name,
-        );
-        expect(entry).toBeDefined();
-        expect(entry!.sha256).toBe(`sha256:${digest}`);
-      }
+    for (const [name, digest] of Object.entries(
+      candidateMigrationSha256(release),
+    )) {
+      const entry = bundle.entries.find((candidate) => candidate.name === name);
+      expect(entry).toBeDefined();
+      expect(entry!.sha256).toBe(`sha256:${digest}`);
     }
   });
 

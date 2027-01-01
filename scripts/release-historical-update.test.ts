@@ -307,6 +307,20 @@ describe("synthetic historical OIDC issuer admission", () => {
     ).toThrow("candidate-core-release-check");
     expect(select("4.3.2")).toEqual({ ...candidate, version: "4.3.2" });
     expect(select("4.3.4")).toEqual({ ...candidate, version: "4.3.4" });
+    expect(select("4.3.5")).toEqual({
+      ...candidate,
+      version: "4.3.5",
+      migrationCount: 43,
+      migrations: [
+        ...candidate.migrations,
+        {
+          name: "0044_former_recipient_names.sql",
+          sha256:
+            "3ebbd26613e0f5fe3a49cd37d8d4860e93de265fffaee58b2093f978341e139f",
+          bytes: 6295,
+        },
+      ],
+    });
     expect(() => select("4.3.3")).toThrow("candidate-core-supported-release");
 
     for (const mutate of [

@@ -105,7 +105,7 @@ test("historical Worker cannot activate against Core/API 4.3.0 schema", () => {
   expect(() => assertIntegrationWorkerSchemaCompatibility("v0.2.0")).toThrow(
     "not qualified for Core/API 4.3.0 schema",
   );
-  expect(() => assertIntegrationWorkerSchemaCompatibility("v0.2.4")).toThrow(
+  expect(() => assertIntegrationWorkerSchemaCompatibility("v0.2.5")).toThrow(
     "not qualified for Core/API 4.3.0 schema",
   );
 });
@@ -217,11 +217,11 @@ test("target binds exact origin, resource prefix, source and published artifact"
   const good = target();
   const root = readFileSync(resolve(import.meta.dir, "../main.tf"), "utf8");
   const candidatePin =
-    "208efa497d48cdff71b113e731f41ba8f77641b844046f1066949c3b47183863";
+    "7828548b22eafab0086f0ff33f86b86d371aeb817cd91a31ddab460de1504f0b";
   const candidateUrl =
-    "https://github.com/takos-inc/yurumeet/releases/download/v0.2.4/worker.js";
+    "https://github.com/takos-inc/yurumeet/releases/download/v0.2.5/worker.js";
   expect(() =>
-    assertPinnedRootDefaults(root, "v0.2.4", candidateUrl, candidatePin),
+    assertPinnedRootDefaults(root, "v0.2.5", candidateUrl, candidatePin),
   ).not.toThrow();
   const wrongDigestRoot = root.replace(
     `default     = "${candidatePin}"`,
@@ -231,7 +231,7 @@ test("target binds exact origin, resource prefix, source and published artifact"
   expect(() =>
     assertPinnedRootDefaults(
       wrongDigestRoot,
-      "v0.2.4",
+      "v0.2.5",
       candidateUrl,
       candidatePin,
     ),

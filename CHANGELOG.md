@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.2.5 - 2027-01-01
+
+- When a handle is released and registered again, the new holder no longer
+  receives the previous holder's direct messages, posts addressed to them, or
+  community memberships. People who wrote to the previous holder keep that
+  conversation as a separate thread.
+- Add migration `0044` (former recipient names). It makes the same separation
+  once for existing direct messages and followers-only posts, where the stored
+  rows prove that they were written to the previous holder. It deletes nothing.
+  If a name was registered again before this update and the old rows give no
+  such evidence, those rows are left as they are. If you ever recreated an
+  account row by hand, read the
+  [Core migration guide](https://github.com/takos-inc/yurucommu-core/blob/v4.3.5/migrations/README.md#migration-0044-and-reused-names)
+  before applying it.
+- Build the Worker from the published Core/API `4.3.5` pair. When updating from
+  a version before `0.2.3`, follow the update requirements in the `0.2.3`
+  release notes first.
+
 ## 0.2.4 - 2026-12-31
 
 - Build the Worker from the published Core/API `4.3.4` pair. No migration is

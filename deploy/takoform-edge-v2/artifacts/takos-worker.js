@@ -18817,6 +18817,7 @@ async function deleteActivitiesCascade(db, activityWhere) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/actor-relationship-cleanup.ts
+init_ap_ids();
 function severAllFollowStatements(db, apId, guard) {
   return [
     db.update(actors).set({ followerCount: sql`${actors.followerCount} - 1` }).where(
@@ -18857,6 +18858,35 @@ function severAllFollowStatements(db, apId, guard) {
     )
   ];
 }
+function renameFormerRecipientStatement(db, apId, guard) {
+  const named = JSON.stringify(apId);
+  const former = JSON.stringify(`${apId}#former-${generateId()}`);
+  return db.update(objects).set({
+    toJson: sql`replace(${objects.toJson}, ${named}, ${former})`,
+    ccJson: sql`replace(${objects.ccJson}, ${named}, ${former})`
+  }).where(
+    and(
+      sql`(instr(${objects.toJson}, ${named}) > 0 OR instr(${objects.ccJson}, ${named}) > 0)`,
+      guard
+    )
+  );
+}
+function leaveAllCommunitiesStatements(db, apId, guard) {
+  const own = eq(communityMembers.actorApId, apId);
+  return [
+    db.update(communities).set({ memberCount: sql`${communities.memberCount} - 1` }).where(
+      and(
+        inArray(
+          communities.apId,
+          db.select({ id: communityMembers.communityApId }).from(communityMembers).where(own)
+        ),
+        gt(communities.memberCount, 0),
+        guard
+      )
+    ),
+    db.delete(communityMembers).where(and(own, guard))
+  ];
+}
 function unregisteredActorRowDeleteStatements(db, apId, claimedPublicKeyPem) {
   const guard = claimedPublicKeyPem === void 0 ? void 0 : exists(
     db.select({ one: sql`1` }).from(sql`${actors} AS claimed_actor`).where(
@@ -18865,6 +18895,8 @@ function unregisteredActorRowDeleteStatements(db, apId, claimedPublicKeyPem) {
   );
   return [
     ...severAllFollowStatements(db, apId, guard),
+    ...leaveAllCommunitiesStatements(db, apId, guard),
+    renameFormerRecipientStatement(db, apId, guard),
     db.delete(notificationPushJobs).where(and(eq(notificationPushJobs.actorApId, apId), guard)),
     db.delete(inbox).where(and(eq(inbox.actorApId, apId), guard)),
     db.delete(objectRecipients).where(and(eq(objectRecipients.recipientApId, apId), guard)),
@@ -19095,6 +19127,7 @@ async function createActor(db, env, opts) {
       revivalDb,
       () => admissionGuard(revivalDb, guard, () => new OwnerClaimConflictError())
     );
+    const registeredAt = nowIso();
     await runBatch(guarded, [
       ...unregisteredActorRowDeleteStatements(guarded, apId),
       guarded.delete(sessions).where(eq(sessions.memberId, apId)),
@@ -19118,6 +19151,8 @@ async function createActor(db, env, opts) {
         alsoKnownAsJson: "[]",
         movedTo: null,
         ownerActorApId: opts.ownerActorApId ?? null,
+        createdAt: registeredAt,
+        updatedAt: registeredAt,
         deletedAt: null
       }).where(eq(actors.apId, apId))
     ]);

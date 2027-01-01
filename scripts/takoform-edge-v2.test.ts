@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  CORE_431_CANDIDATE_MIGRATION_SHA256,
+  CORE_435_CANDIDATE_MIGRATION_SHA256,
   currentCoreReleaseSchemaMode,
 } from "./core-release-schema-mode.mjs";
 import {
@@ -142,7 +142,7 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
     );
     const pinnedFiles: { path: string; sha256: string; url: string }[] =
       JSON.parse(pinnedSchema.toString("utf8")).files;
-    expect(pinnedFiles).toHaveLength(42);
+    expect(pinnedFiles).toHaveLength(43);
     // A new candidate must preserve every byte of the previous 40 migration
     // payloads and may only append to them.
     expect(
@@ -156,7 +156,7 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
         .digest("hex"),
     ).toBe("50ea5c8243d36fea1bd2e1ec8fe2754591c6f8ab53ca8c55775cd4ad458e9f30");
     expect(pinnedFiles.slice(40)).toEqual(
-      Object.entries(CORE_431_CANDIDATE_MIGRATION_SHA256).map(
+      Object.entries(CORE_435_CANDIDATE_MIGRATION_SHA256).map(
         ([name, digest]) => ({
           path: "migrations/" + name,
           url: payloadBase + "migrations/" + name,
@@ -164,7 +164,7 @@ test("prepareTakoformEdgeV2Publication emits exact Worker/2.0.0 and SQLiteMigrat
         }),
       ),
     );
-    expect(mode).toBe("4.3.4");
+    expect(mode).toBe("4.3.5");
     expect(schemaManifest.files).toEqual(pinnedFiles);
     let previousPath = "";
     for (const file of schemaManifest.files) {
