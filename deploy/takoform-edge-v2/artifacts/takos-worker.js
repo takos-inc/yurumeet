@@ -18125,14 +18125,20 @@ async function assertActorNotReserved(db, apId) {
     throw new AccountDeletionConflictError();
 }
 function admissionGuard(db, predicate, conflict) {
-  const id = crypto.randomUUID();
+  const predicates = predicate instanceof SQL ? [predicate] : predicate;
+  const markers = predicates.map((condition) => ({
+    id: crypto.randomUUID(),
+    witness: sql`(SELECT 1 WHERE ${condition})`,
+    operationId: null
+  }));
   return {
-    before: db.insert(actorWriteAssertions).values({
-      id,
-      witness: sql`(SELECT 1 WHERE ${predicate})`,
-      operationId: null
-    }),
-    after: db.delete(actorWriteAssertions).where(eq(actorWriteAssertions.id, id)),
+    before: db.insert(actorWriteAssertions).values(markers),
+    after: db.delete(actorWriteAssertions).where(
+      inArray(
+        actorWriteAssertions.id,
+        markers.map(({ id }) => id)
+      )
+    ),
     onError: (error) => isAccountDeletionWriteConflict(error) ? conflict?.() ?? new AccountDeletionConflictError() : error
   };
 }
@@ -34607,21 +34613,20 @@ requests.on(
               senderMessageWhere(),
               sql`${objects.isLocal} = 0`,
               sql`NOT ${otherRecipientExists}`,
-              or(
-                ...plan.objects.map(
-                  (obj) => and(
-                    eq(objects.apId, obj.apId),
-                    eq(objects.attachmentsJson, obj.attachmentsJson)
-                  )
-                )
-              )
+              // One OR per object would nest deeper than D1 allows.
+              sql`(${objects.apId}, ${objects.attachmentsJson}) IN (VALUES ${sql.join(
+                plan.objects.map(
+                  (obj) => sql`(${obj.apId}, ${obj.attachmentsJson})`
+                ),
+                sql`, `
+              )})`
             )
           );
           const guarded = createGuardedDatabase(
             db,
             () => admissionGuard(
               db,
-              and(pending, sql`(${unchanged})=${deletableApIds.length}`),
+              [pending, sql`(${unchanged})=${deletableApIds.length}`],
               () => new RequestChangedError()
             )
           );
@@ -37686,7 +37691,7 @@ async function loadInboundNoteUpdateWindow(db, actor, objectId) {
     events
   };
 }
-function guardInboundNoteUpdateWindow(db, window, sourcePredicate) {
+function guardInboundNoteUpdateWindow(db, window, sourcePredicates) {
   const { actor, objectId, applied, latest } = window;
   const unchanged = sql`COALESCE((SELECT ${inboundNoteUpdateHeads.appliedSequence} FROM ${inboundNoteUpdateHeads}
     WHERE ${inboundNoteUpdateHeads.actorApId} = ${actor} AND ${inboundNoteUpdateHeads.objectApId} = ${objectId}), 0) = ${applied}
@@ -37698,7 +37703,11 @@ function guardInboundNoteUpdateWindow(db, window, sourcePredicate) {
     db,
     () => admissionGuard(
       db,
-      sql`(${sourcePredicate}) AND ${unchanged} AND ${inboundObjectNotDeletedSql(objectId, actor)}`,
+      [
+        unchanged,
+        inboundObjectNotDeletedSql(objectId, actor),
+        ...sourcePredicates
+      ],
       () => new InboundNoteUpdateConflict()
     )
   );
@@ -37774,15 +37783,26 @@ async function readInboundNoteParent(db, objectId, actor, baseUrl) {
   };
 }
 function inboundNoteParentAdmissionSql(admission, parentId, actor) {
-  if (!admission) return sql`1`;
+  if (!admission) return [];
   if (admission.objectId !== parentId || !isSameActivityPubActor(admission.actor, actor) || admission.read && (admission.read.object.apId !== parentId || !isSameActivityPubActor(admission.read.viewer, actor))) {
     throw new Error("Parent read admission identity mismatch");
   }
   if (!admission.read)
-    return sql`NOT EXISTS (SELECT 1 FROM ${objects} WHERE ${objects.apId} = ${parentId})`;
-  return sql`(${postReadAdmissionSql(admission.read)})
-    AND EXISTS (SELECT 1 FROM ${objects} WHERE ${objects.apId} = ${parentId} AND ${objects.deletedAt} IS NULL)
-    AND ${admission.localOwner ? personalActorNotSuppressedSql(sql`${actor}`, sql`${admission.localOwner}`) : sql`1`}`;
+    return [
+      sql`NOT EXISTS (SELECT 1 FROM ${objects} WHERE ${objects.apId} = ${parentId})`
+    ];
+  const conditions = [
+    postReadAdmissionSql(admission.read),
+    sql`EXISTS (SELECT 1 FROM ${objects} WHERE ${objects.apId} = ${parentId} AND ${objects.deletedAt} IS NULL)`
+  ];
+  if (admission.localOwner)
+    conditions.push(
+      personalActorNotSuppressedSql(
+        sql`${actor}`,
+        sql`${admission.localOwner}`
+      )
+    );
+  return conditions;
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/activitypub/handlers/inbound-community-scope.ts
@@ -38185,15 +38205,25 @@ async function commitNoteProjection(db, before, after, window, creation) {
   if (after.type !== "Note" || after.apId !== window.objectId || !isSameActivityPubActor(after.attributedTo, window.actor) || !before && after.isLocal !== 0 || before && (before.apId !== after.apId || before.type !== "Note" || before.attributedTo !== after.attributedTo || before.isLocal !== after.isLocal || before.deletedAt !== after.deletedAt || before.published !== after.published || !isSameActivityPubActor(before.attributedTo, window.actor))) {
     throw new Error("Note projection identity mismatch");
   }
-  const admission = sql`${inboundCommunityAdmissionsSql(after.communityAdmissions ?? [], window.actor)}
-    AND ${inboundNoteParentAdmissionSql(after.parentAdmission, after.inReplyTo, window.actor)}
-    AND ${after.ownerSuppressionChecked ? personalActorNotSuppressedSql(sql`${window.actor}`) : sql`1`}
-    AND ${after.recipientSuppressionOwner ? personalActorNotSuppressedSql(sql`${window.actor}`, sql`${after.recipientSuppressionOwner}`) : sql`1`}`;
-  const guarded = guardInboundNoteUpdateWindow(
-    db,
-    window,
-    sql`(${noteProjectionSourceSql(before, after.apId)}) AND (${admission})`
-  );
+  const admission = [
+    ...after.communityAdmissions?.length ? [inboundCommunityAdmissionsSql(after.communityAdmissions, window.actor)] : [],
+    ...inboundNoteParentAdmissionSql(
+      after.parentAdmission,
+      after.inReplyTo,
+      window.actor
+    ),
+    ...after.ownerSuppressionChecked ? [personalActorNotSuppressedSql(sql`${window.actor}`)] : [],
+    ...after.recipientSuppressionOwner ? [
+      personalActorNotSuppressedSql(
+        sql`${window.actor}`,
+        sql`${after.recipientSuppressionOwner}`
+      )
+    ] : []
+  ];
+  const guarded = guardInboundNoteUpdateWindow(db, window, [
+    noteProjectionSourceSql(before, after.apId),
+    ...admission
+  ]);
   const values = {
     type: after.type,
     attributedTo: after.attributedTo,
@@ -38257,11 +38287,10 @@ async function commitNoteProjection(db, before, after, window, creation) {
     creationActivityId: creator !== void 0 ? creator : window.creationActivityId
   };
   return {
-    db: guardInboundNoteUpdateWindow(
-      db,
-      committedWindow,
-      sql`(${noteProjectionSourceSql(after, after.apId)}) AND (${admission})`
-    ),
+    db: guardInboundNoteUpdateWindow(db, committedWindow, [
+      noteProjectionSourceSql(after, after.apId),
+      ...admission
+    ]),
     projection: after,
     window: committedWindow,
     created: before === null

@@ -25,7 +25,15 @@ const packages = ["@takosjp/yurucommu-core", "@takosjp/yurucommu-api"];
 // The installed pair may already be the next release. Keep the two synthetic
 // inputs independent and check the real manifest and lock separately below.
 function input(
-  version: "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4" | "4.3.5" | "4.3.6" | "4.3.7",
+  version:
+    | "4.3.0"
+    | "4.3.1"
+    | "4.3.2"
+    | "4.3.4"
+    | "4.3.5"
+    | "4.3.6"
+    | "4.3.7"
+    | "4.3.8",
 ) {
   const fixture = {
     packageJson: structuredClone(packageJson),
@@ -60,6 +68,7 @@ test("checks the actual frozen Core/API release and the exact installed migratio
     "4.3.5",
     "4.3.6",
     "4.3.7",
+    "4.3.8",
   ]).toContain(core);
   expect(api).toBe(core);
   expect(currentCoreReleaseSchemaMode(repo)).toBe(core);
@@ -75,14 +84,22 @@ test("accepts only the 40-migration sequence for a frozen 4.3.0 pair", () => {
   expect(() => selectCoreReleaseSchemaMode(previous)).toThrow();
 });
 
-test.each(["4.3.1", "4.3.2", "4.3.4", "4.3.5", "4.3.6", "4.3.7"] as const)(
+test.each([
+  "4.3.1",
+  "4.3.2",
+  "4.3.4",
+  "4.3.5",
+  "4.3.6",
+  "4.3.7",
+  "4.3.8",
+] as const)(
   "recognizes only an exact paired %s candidate with every numbered migration",
   (version) => {
     const candidate = input(version);
     candidate.migrations.push(
       "0042_scoped_media_staged_references.sql",
       "0043_takosumi_oidc_issuer.sql",
-      ...(["4.3.5", "4.3.6", "4.3.7"].includes(version)
+      ...(["4.3.5", "4.3.6", "4.3.7", "4.3.8"].includes(version)
         ? ["0044_former_recipient_names.sql"]
         : []),
     );
@@ -133,6 +150,7 @@ test("blocks first code-only promotion after 4.3.0 without trusted prior-writer 
     "4.3.5",
     "4.3.6",
     "4.3.7",
+    "4.3.8",
   ] as const) {
     expect(() => requireCodeOnlyWriterBoundary(mode)).toThrow(
       /prior 4\.3\.0 writer was stopped/,

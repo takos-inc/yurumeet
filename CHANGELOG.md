@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.2.9 - 2027-01-01
+
+- **Update soon if your instance stores its data in Cloudflare D1.** Since
+  `0.2.3`, replies from other servers to a post that your instance has were
+  not stored: D1 refused the write, and the other server received `503`. They
+  are stored again. A reply arrives by itself if the other server is still
+  trying to deliver it. Otherwise, its author has to send it again.
+- Rejecting a request with many messages from another server works on D1 again.
+  It has failed since `0.2.3`.
+- The Docker build was not affected.
+- Build the Worker from the published Core/API `4.3.8` pair. No migration is
+  added. When updating from a version before `0.2.3`, follow the update
+  requirements in the `0.2.3` release notes first.
+
 ## 0.2.8 - 2027-01-01
 
 - **Update soon if people can deploy apps to your instance with

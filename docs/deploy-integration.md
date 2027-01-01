@@ -1,10 +1,10 @@
 # Yurumeet integration qualification records
 
-## Current release status (2027-01-01)
+## Current source candidate status (2027-01-01)
 
 The Store v0.2.2 selection reported for Yurumeet has a matching remote Git tag at `a171874aebbb00dcd0c363a1001ba94a93f541b1`, but the tagged source still declares package version `0.2.0` and its `release.lock.json` contains no v0.2.2 entry. Read-only requests for the v0.2.2 Worker and manifest release assets returned HTTP 404. No artifact pin has been invented. v0.2.3 to v0.2.8 are published. The v0.2.8 tag is `25993805bfb765652915fcdef64a0b89032103b0`, its Worker asset has SHA-256 `c1a51387cde8cb3b3f021a26d0508c74f18a52f2ece379333916df4315ea3d9b`, and its manifest asset has `3687761f724e7374817e74789a72ec4c75b79d46202421b3588533c93b0e18cf`.
 
-v0.2.8 uses published Core/API 4.3.7 and 43 migrations. The isolated integration schema executor below still accepts only a Core/API 4.3.0 checkout with 40 migrations and refuses this release. Its Edge v2 descriptor URLs and payload URLs use immutable commits and exact byte hashes. Synthetic migration, data-preserving update, and current Core integration-schema checks are local evidence only. No live D1 readback or mutation qualified v0.2.8. The retained v0.2.0 / Core 4.2.1 / 35-migration fixture below is a historical baseline.
+The v0.2.9 candidate uses published Core/API 4.3.8 and 43 migrations. The isolated integration schema executor below still accepts only a Core/API 4.3.0 checkout with 40 migrations and refuses this candidate. Its Edge v2 descriptor URLs and payload URLs use immutable commits and exact byte hashes. Synthetic migration, data-preserving update, and current Core integration-schema checks are local evidence only. No live D1 readback or mutation qualified v0.2.9. The retained v0.2.0 / Core 4.2.1 / 35-migration fixture below is a historical baseline.
 
 The current code-only preflight reads the active database metadata in a
 single query for the Core prerequisites from 0031 through 0041. The separate
