@@ -1,6 +1,6 @@
 {
   "name": "@takosjp/yurumeet",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "license": "AGPL-3.0-only",
   "type": "module",
   "private": true,
@@ -48,8 +48,8 @@
   },
   "dependencies": {
     "@solidjs/router": "^0.15.0",
-    "@takosjp/yurucommu-api": "^4.3.5",
-    "@takosjp/yurucommu-core": "^4.3.5",
+    "@takosjp/yurucommu-api": "^4.3.6",
+    "@takosjp/yurucommu-core": "^4.3.6",
     "html5-qrcode": "^2.3.8",
     "qrcode-generator": "^2.0.4",
     "solid-js": "^1.9.0"

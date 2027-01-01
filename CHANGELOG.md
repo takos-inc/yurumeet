@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 0.2.7 - 2027-01-01
+
+- **Update every instance soon.** Edits and deletions of posts and messages now
+  reach only the people who could see the original. Replace the running
+  version: do not run an older Worker version next to this one.
+- When a community is made private, the follows from other servers end. The
+  instance sends them nothing more from that community and takes no posts from
+  them. The hourly clean-up does the same for communities that are already
+  private. If you open the community again, people on other servers have to
+  follow it again.
+- Copies that other servers already have cannot be taken back.
+- Group chat messages are now edited and deleted only in the chat.
+- A post to followers or to a community is sent again when its delivery was
+  lost. On an instance installed from `deploy/takoform-edge-v2`, this includes
+  posts from before `0.2.6` that did not go out.
+- The Docker build now runs the regular clean-up at start and then every hour,
+  as the other install methods do. It removes expired stories and uploads that
+  were never used, and it sends deliveries that a restart interrupted. The
+  first run after the update can have more to do than later ones.
+- Build the Worker from the published Core/API `4.3.6` pair. No migration is
+  added. When updating from a version before `0.2.3`, follow the update
+  requirements in the `0.2.3` release notes first.
+
 ## 0.2.6 - 2027-01-01
 
 - **Update every instance installed from `deploy/takoform-edge-v2`.** Its

@@ -13,11 +13,11 @@ export function selectCoreReleaseSchemaMode(input: {
   installed: Record<string, string | undefined>;
   migrations: string[];
   migrationDigests?: Record<string, string>;
-}): "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4" | "4.3.5";
+}): "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4" | "4.3.5" | "4.3.6";
 
 export function currentCoreReleaseSchemaMode(
   repo: string,
-): "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4" | "4.3.5";
+): "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4" | "4.3.5" | "4.3.6";
 export function requireCodeOnlyWriterBoundary(
-  mode: "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4" | "4.3.5",
+  mode: "4.3.0" | "4.3.1" | "4.3.2" | "4.3.4" | "4.3.5" | "4.3.6",
 ): void;

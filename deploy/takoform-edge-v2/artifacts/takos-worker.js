@@ -8553,6 +8553,23 @@ var init_ap_signing = __esm({
   }
 });
 
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/chunk.ts
+function chunkForInClause(items, size = D1_IN_CHUNK) {
+  if (items.length === 0) return [];
+  if (items.length <= size) return [items];
+  const out = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+var D1_IN_CHUNK;
+var init_chunk = __esm({
+  "node_modules/@takosjp/yurucommu-core/src/backend/lib/chunk.ts"() {
+    D1_IN_CHUNK = 90;
+  }
+});
+
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/activitypub-actor-identity-sql.ts
 function expandedActorIdentitiesSql(rawActorIds, targetActorId, finalSelect) {
   const targetValue = targetActorId ?? sql`NULL`;
@@ -10957,7 +10974,7 @@ async function getInstanceFetchSignerByDb(db) {
   if (!row?.privateKeyPem) return null;
   return projectFetchSigner(row);
 }
-function createInstanceActorAccess(log55) {
+function createInstanceActorAccess(log57) {
   const inFlightInstanceActor = /* @__PURE__ */ new Map();
   async function getInstanceActor2(c) {
     const db = c.get("db");
@@ -11002,7 +11019,7 @@ function createInstanceActorAccess(log55) {
         }
         return projectInstanceActor(created);
       } catch (err) {
-        log55.error("getInstanceActor failed", {
+        log57.error("getInstanceActor failed", {
           event: "ap.instance_actor.lazy_create_failed",
           apId,
           error: err
@@ -12015,17 +12032,25 @@ async function enqueueDeliveryFanoutJob(db, queue, intent) {
   await markRowsPublished(db, [row.id]);
   return 1;
 }
-async function enqueuePendingDeliveryFanoutJobs(env, options = {}) {
+async function enqueuePendingDeliveryFanoutJobs(env, options = {}, nowDate = /* @__PURE__ */ new Date()) {
   await purgeTerminalDeliveryFanoutJobs(env.DB_INSTANCE);
   if (!env.DELIVERY_QUEUE || !env.DELIVERY_DLQ) return 0;
-  const statuses = options.includePublished ? ["pending", "published"] : ["pending"];
+  const staleBefore = new Date(
+    nowDate.getTime() - STALE_PUBLISHED_MS
+  ).toISOString();
+  const published = eq(deliveryFanouts.status, "published");
   const rows = await env.DB_INSTANCE.select({
     id: deliveryFanouts.id,
     activityApId: deliveryFanouts.activityApId,
     kind: deliveryFanouts.kind,
     targetApId: deliveryFanouts.targetApId,
     announceActivityApId: deliveryFanouts.announceActivityApId
-  }).from(deliveryFanouts).where(inArray(deliveryFanouts.status, statuses)).orderBy(asc(deliveryFanouts.createdAt)).limit(OUTBOX_SCAN_LIMIT2);
+  }).from(deliveryFanouts).where(
+    or(
+      eq(deliveryFanouts.status, "pending"),
+      options.includePublished ? published : and(published, lte(deliveryFanouts.updatedAt, staleBefore))
+    )
+  ).orderBy(asc(deliveryFanouts.createdAt)).limit(OUTBOX_SCAN_LIMIT2);
   return await publishRows(env.DB_INSTANCE, env.DELIVERY_QUEUE, rows);
 }
 async function getDeliveryFanoutState(db, intent) {
@@ -12083,13 +12108,14 @@ async function purgeTerminalDeliveryFanoutJobs(db, nowDate = /* @__PURE__ */ new
   );
   return affectedRowCount(result);
 }
-var OUTBOX_SCAN_LIMIT2, TERMINAL_RETENTION_MS2, TERMINAL_PURGE_LIMIT2, TERMINAL_STATUSES2;
+var OUTBOX_SCAN_LIMIT2, STALE_PUBLISHED_MS, TERMINAL_RETENTION_MS2, TERMINAL_PURGE_LIMIT2, TERMINAL_STATUSES2;
 var init_fanout_outbox = __esm({
   "node_modules/@takosjp/yurucommu-core/src/backend/lib/delivery/fanout-outbox.ts"() {
     init_drizzle_orm();
     init_db2();
     init_transformers();
     OUTBOX_SCAN_LIMIT2 = 50;
+    STALE_PUBLISHED_MS = 30 * 60 * 1e3;
     TERMINAL_RETENTION_MS2 = 30 * 24 * 60 * 60 * 1e3;
     TERMINAL_PURGE_LIMIT2 = 50;
     TERMINAL_STATUSES2 = ["completed", "failed", "discarded"];
@@ -12466,10 +12492,314 @@ var init_planner = __esm({
   }
 });
 
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/community-visibility.ts
+function communityRequiresMembership(visibility) {
+  return MEMBERSHIP_REQUIRED_VISIBILITIES.includes(
+    visibility ?? "public"
+  );
+}
+function communityReadAdmissionSql(receipt, viewer) {
+  return sql`NOT EXISTS (SELECT 1 FROM json_each(json_extract(${receipt}, '$.ids')) AS requested
+    WHERE EXISTS (SELECT 1 FROM ${communities} WHERE ${communities.apId} = requested.value)
+      != EXISTS (SELECT 1 FROM json_each(json_extract(${receipt}, '$.rows')) AS retained
+        WHERE json_extract(retained.value, '$.apId') = requested.value))
+    AND NOT EXISTS (SELECT 1 FROM json_each(json_extract(${receipt}, '$.rows')) AS retained
+      WHERE NOT EXISTS (SELECT 1 FROM ${communities}
+        WHERE ${communities.apId} = json_extract(retained.value, '$.apId')
+          AND ${communities.visibility} IS json_extract(retained.value, '$.visibility')
+          AND ${communities.deletedAt} IS json_extract(retained.value, '$.deletedAt')))
+    AND (json_extract(${receipt}, '$.memberCommunity') IS NULL OR EXISTS (
+      SELECT 1 FROM ${communityMembers}
+      WHERE ${communityMembers.communityApId} = json_extract(${receipt}, '$.memberCommunity')
+        AND ${communityMembers.actorApId} = ${viewer}))`;
+}
+async function isGroupChatMessage(db, obj) {
+  if (obj.communityApId !== null) return false;
+  const row = await db.select({ objectApId: objectRecipients.objectApId }).from(objectRecipients).where(
+    and(
+      eq(objectRecipients.objectApId, obj.apId),
+      eq(objectRecipients.type, "audience")
+    )
+  ).limit(1).get();
+  return Boolean(row);
+}
+function communityApIdsFor(obj) {
+  const ids = /* @__PURE__ */ new Set();
+  if (obj.communityApId) ids.add(obj.communityApId);
+  const audience = safeJsonParse(obj.audienceJson ?? "[]", []);
+  if (Array.isArray(audience)) {
+    for (const entry of audience) {
+      if (typeof entry === "string" && entry.length > 0) ids.add(entry);
+    }
+  }
+  return [...ids];
+}
+async function canViewerReadObject(db, obj, viewerApId, onAllowed) {
+  const communityIds = communityApIdsFor(obj);
+  if (communityIds.length === 0) {
+    onAllowed?.({ ids: [], rows: [], memberCommunity: null });
+    return true;
+  }
+  const communityRows = [];
+  for (const chunk of chunkForInClause(communityIds)) {
+    const rows = await db.select({
+      apId: communities.apId,
+      visibility: communities.visibility,
+      deletedAt: communities.deletedAt
+    }).from(communities).where(inArray(communities.apId, chunk));
+    communityRows.push(...rows);
+  }
+  if (communityRows.some((row) => row.deletedAt !== null)) return false;
+  const storyCommunityApId = obj.type === "Story" && obj.communityApId ? obj.communityApId : null;
+  const privateRows = communityRows.filter(
+    (row) => communityRequiresMembership(row.visibility)
+  );
+  if (privateRows.length === 0 && !storyCommunityApId) {
+    onAllowed?.({
+      ids: communityIds,
+      rows: communityRows,
+      memberCommunity: null
+    });
+    return true;
+  }
+  if (!viewerApId) return false;
+  if (storyCommunityApId) {
+    const storyMembership = await db.select({ communityApId: communityMembers.communityApId }).from(communityMembers).where(
+      and(
+        eq(communityMembers.communityApId, storyCommunityApId),
+        eq(communityMembers.actorApId, viewerApId)
+      )
+    ).limit(1).get();
+    if (!storyMembership) return false;
+  }
+  const otherPrivateApIds = privateRows.map((r) => r.apId).filter((id) => id !== storyCommunityApId);
+  let membership;
+  if (otherPrivateApIds.length > 0) {
+    for (const chunk of chunkForInClause(otherPrivateApIds)) {
+      membership = await db.select({ communityApId: communityMembers.communityApId }).from(communityMembers).where(
+        and(
+          inArray(communityMembers.communityApId, chunk),
+          eq(communityMembers.actorApId, viewerApId)
+        )
+      ).limit(1).get();
+      if (membership) break;
+    }
+    if (!membership) return false;
+  }
+  onAllowed?.({
+    ids: communityIds,
+    rows: communityRows,
+    memberCommunity: storyCommunityApId ?? membership?.communityApId ?? null
+  });
+  return true;
+}
+async function communityReadableApIds(db, objs, viewerApId) {
+  const readable = /* @__PURE__ */ new Set();
+  const perObjectCommunityIds = /* @__PURE__ */ new Map();
+  const unionIds = /* @__PURE__ */ new Set();
+  for (const o of objs) {
+    const ids = communityApIdsFor(o);
+    perObjectCommunityIds.set(o.apId, ids);
+    for (const id of ids) unionIds.add(id);
+  }
+  if (unionIds.size === 0) {
+    for (const o of objs) readable.add(o.apId);
+    return readable;
+  }
+  const privateSet = /* @__PURE__ */ new Set();
+  const deletedSet = /* @__PURE__ */ new Set();
+  for (const chunk of chunkForInClause([...unionIds])) {
+    const rows = await db.select({
+      apId: communities.apId,
+      visibility: communities.visibility,
+      deletedAt: communities.deletedAt
+    }).from(communities).where(inArray(communities.apId, chunk));
+    for (const row of rows) {
+      if (row.deletedAt !== null) deletedSet.add(row.apId);
+      else if (communityRequiresMembership(row.visibility))
+        privateSet.add(row.apId);
+    }
+  }
+  const storyMemberRequiredSet = /* @__PURE__ */ new Set();
+  for (const o of objs) {
+    if (o.type === "Story" && o.communityApId && (!viewerApId || o.attributedTo !== viewerApId)) {
+      storyMemberRequiredSet.add(o.communityApId);
+    }
+  }
+  const memberCheckSet = /* @__PURE__ */ new Set([...privateSet, ...storyMemberRequiredSet]);
+  const viewerMemberSet = /* @__PURE__ */ new Set();
+  if (viewerApId && memberCheckSet.size > 0) {
+    for (const chunk of chunkForInClause([...memberCheckSet])) {
+      const rows = await db.select({ communityApId: communityMembers.communityApId }).from(communityMembers).where(
+        and(
+          inArray(communityMembers.communityApId, chunk),
+          eq(communityMembers.actorApId, viewerApId)
+        )
+      );
+      for (const r of rows) viewerMemberSet.add(r.communityApId);
+    }
+  }
+  for (const o of objs) {
+    const communityIds = perObjectCommunityIds.get(o.apId) ?? [];
+    if (communityIds.some((id) => deletedSet.has(id))) continue;
+    if (o.type === "Story" && o.communityApId) {
+      if (viewerApId && o.attributedTo === viewerApId) {
+        readable.add(o.apId);
+      } else if (viewerApId && viewerMemberSet.has(o.communityApId)) {
+        const otherPrivate = communityIds.filter(
+          (id) => id !== o.communityApId && privateSet.has(id)
+        );
+        if (otherPrivate.length === 0 || otherPrivate.some((id) => viewerMemberSet.has(id))) {
+          readable.add(o.apId);
+        }
+      }
+      continue;
+    }
+    const privateForObj = communityIds.filter((id) => privateSet.has(id));
+    if (privateForObj.length === 0) {
+      readable.add(o.apId);
+    } else if (privateForObj.some((id) => viewerMemberSet.has(id))) {
+      readable.add(o.apId);
+    }
+  }
+  return readable;
+}
+var NO_AUDIENCE_PREDICATE, MEMBERSHIP_REQUIRED_VISIBILITIES;
+var init_community_visibility = __esm({
+  "node_modules/@takosjp/yurucommu-core/src/backend/lib/community-visibility.ts"() {
+    init_drizzle_orm();
+    init_db2();
+    init_db2();
+    init_ap_ids();
+    init_chunk();
+    NO_AUDIENCE_PREDICATE = eq(objects.audienceJson, "[]");
+    MEMBERSHIP_REQUIRED_VISIBILITIES = ["private"];
+  }
+});
+
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/delivery/audience.ts
+function addresses(wire, field) {
+  const value = wire && typeof wire === "object" ? wire[field] : void 0;
+  return (Array.isArray(value) ? value : [value]).filter(
+    (entry) => typeof entry === "string"
+  );
+}
+async function resolveDeliveryAudience(db, activity) {
+  if (!CONTENT_ACTIVITY_TYPES.has(activity.type) || activity.objectApId === activity.actorApId) {
+    return null;
+  }
+  const { object, wire } = activity;
+  const addressed = [...addresses(wire, "to"), ...addresses(wire, "cc")];
+  const collections = addressed.filter((id) => id.endsWith(FOLLOWERS_SUFFIX));
+  const broadcast = addressed.length === 0 || // posts stored before addressing was recorded
+  addressed.includes(PUBLIC_COLLECTION) || collections.length > 0;
+  if (!broadcast || object && !FANOUT_VISIBILITIES.has(object.visibility)) {
+    return { named: addressed, memberOf: [] };
+  }
+  const communityApIds = object ? communityApIdsFor(object) : collections.map((id) => id.slice(0, -FOLLOWERS_SUFFIX.length));
+  if (communityApIds.length === 0) return null;
+  const membersOnly = await db.select({ apId: communities.apId }).from(communities).where(
+    and(
+      sql`${communities.apId} IN (SELECT value FROM json_each(${JSON.stringify(communityApIds)}))`,
+      inArray(communities.visibility, [...MEMBERSHIP_REQUIRED_VISIBILITIES])
+    )
+  );
+  if (membersOnly.length === 0) return null;
+  return {
+    // A Delete only withdraws a copy that a named actor may hold.
+    named: activity.type === "Delete" ? addressed : [],
+    memberOf: membersOnly.map((row) => row.apId)
+  };
+}
+async function filterDeliveryAudience(db, audience, recipientApIds) {
+  if (audience === null || recipientApIds.length === 0) {
+    return [...recipientApIds];
+  }
+  const allowed = new Set(audience.named);
+  if (audience.memberOf.length > 0) {
+    const members = await db.select({ actorApId: communityMembers.actorApId }).from(communityMembers).where(
+      and(
+        sql`${communityMembers.communityApId} IN (SELECT value FROM json_each(${JSON.stringify(audience.memberOf)}))`,
+        sql`${communityMembers.actorApId} IN (SELECT value FROM json_each(${JSON.stringify(recipientApIds)}))`
+      )
+    );
+    for (const member of members) allowed.add(member.actorApId);
+  }
+  return recipientApIds.filter((apId) => allowed.has(apId));
+}
+async function endpointHasDeliveryAudience(db, audience, endpoint) {
+  if (audience === null) return true;
+  const row = await db.select({ apId: actorCache.apId }).from(actorCache).where(
+    and(
+      or(
+        eq(actorCache.sharedInbox, endpoint),
+        eq(actorCache.inbox, endpoint)
+      ),
+      sql`${actorCache.apId} IN (
+          SELECT value FROM json_each(${JSON.stringify(audience.named)})
+          UNION ALL
+          SELECT ${communityMembers.actorApId} FROM ${communityMembers}
+          WHERE ${communityMembers.communityApId} IN (
+            SELECT value FROM json_each(${JSON.stringify(audience.memberOf)})))`
+    )
+  ).limit(1).get();
+  return Boolean(row);
+}
+async function loadDeliveryActivity(db, activityApId2) {
+  const row = await db.select({
+    type: activities.type,
+    actorApId: activities.actorApId,
+    objectApId: activities.objectApId,
+    rawJson: activities.rawJson,
+    visibility: objects.visibility,
+    communityApId: objects.communityApId,
+    audienceJson: objects.audienceJson
+  }).from(activities).leftJoin(objects, eq(objects.apId, activities.objectApId)).where(eq(activities.apId, activityApId2)).get();
+  if (!row) return null;
+  return {
+    type: row.type,
+    actorApId: row.actorApId,
+    rawJson: row.rawJson,
+    audience: await resolveDeliveryAudience(db, {
+      type: row.type,
+      actorApId: row.actorApId,
+      objectApId: row.objectApId,
+      wire: safeJsonParse(row.rawJson, null),
+      object: row.visibility === null ? null : {
+        visibility: row.visibility,
+        communityApId: row.communityApId,
+        audienceJson: row.audienceJson
+      }
+    })
+  };
+}
+var PUBLIC_COLLECTION, FOLLOWERS_SUFFIX, CONTENT_ACTIVITY_TYPES, FANOUT_VISIBILITIES;
+var init_audience = __esm({
+  "node_modules/@takosjp/yurucommu-core/src/backend/lib/delivery/audience.ts"() {
+    init_drizzle_orm();
+    init_db2();
+    init_ap_ids();
+    init_community_visibility();
+    PUBLIC_COLLECTION = "https://www.w3.org/ns/activitystreams#Public";
+    FOLLOWERS_SUFFIX = "/followers";
+    CONTENT_ACTIVITY_TYPES = /* @__PURE__ */ new Set([
+      "Create",
+      "Update",
+      "Delete",
+      "Announce"
+    ]);
+    FANOUT_VISIBILITIES = /* @__PURE__ */ new Set([
+      "public",
+      "unlisted",
+      "followers"
+    ]);
+  }
+});
+
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/delivery/resolution-failure.ts
-function warnResolutionFailure({ msg, error, log: log55 }, nextAttempt, exhausted) {
+function warnResolutionFailure({ msg, error, log: log57 }, nextAttempt, exhausted) {
   if (exhausted) {
-    log55.warn("resolve_actor giving up after max attempts", {
+    log57.warn("resolve_actor giving up after max attempts", {
       event: "delivery.resolve_actor.exhausted",
       actor: msg.recipientActorApId,
       activityId: msg.activityId,
@@ -12478,7 +12808,7 @@ function warnResolutionFailure({ msg, error, log: log55 }, nextAttempt, exhauste
     });
     return;
   }
-  log55.warn("resolve_actor fetch failed", {
+  log57.warn("resolve_actor fetch failed", {
     event: "delivery.resolve_actor.failed",
     actor: msg.recipientActorApId,
     activityId: msg.activityId,
@@ -12549,14 +12879,29 @@ async function processResolveActor(db, env, msg, message) {
     return;
   }
   const managedClaim = resolutionClaim.state === "claimed" ? resolutionClaim : null;
-  const activityExists = await db.select({ apId: activities.apId }).from(activities).where(eq(activities.apId, msg.activityId)).get();
-  if (!activityExists) {
+  const activity = await loadDeliveryActivity(db, msg.activityId);
+  if (!activity) {
     if (managedClaim) {
       await completeDeliveryResolutionJob(
         db,
         managedClaim,
         "discarded",
         "activity_not_found"
+      );
+    }
+    message.ack();
+    return;
+  }
+  const [allowed] = await filterDeliveryAudience(db, activity.audience, [
+    msg.recipientActorApId
+  ]);
+  if (!allowed) {
+    if (managedClaim) {
+      await completeDeliveryResolutionJob(
+        db,
+        managedClaim,
+        "discarded",
+        "recipient_not_in_audience"
       );
     }
     message.ack();
@@ -12682,6 +13027,7 @@ var init_actor_resolution = __esm({
     init_drizzle_orm();
     init_db2();
     init_blocklist();
+    init_audience();
     init_planner();
     init_activitypub_actor_cache();
     init_transformers();
@@ -12786,7 +13132,7 @@ async function sendQueueBatchChunked(queue, requests2) {
     await queue.sendBatch(requests2.slice(i, i + FANOUT_SEND_BATCH_SIZE));
   }
 }
-async function enqueueFollowerEndpointDeliveries(db, queue, baseUrl, activityId, followeeApId, startCursor = null) {
+async function enqueueFollowerEndpointDeliveries(db, queue, baseUrl, activityId, followeeApId, startCursor = null, audience = null) {
   let cursor = startCursor;
   let processed = 0;
   let capped = false;
@@ -12801,8 +13147,12 @@ async function enqueueFollowerEndpointDeliveries(db, queue, baseUrl, activityId,
     const page = await db.select({ followerApId: follows.followerApId }).from(follows).where(and(...conditions)).orderBy(follows.followerApId).limit(FANOUT_FOLLOWER_PAGE_SIZE);
     if (page.length === 0) break;
     cursor = page[page.length - 1].followerApId;
-    const recipientApIds = [...new Set(page.map((f) => f.followerApId))].filter(
-      (apId) => !isLocal(apId, baseUrl)
+    const recipientApIds = await filterDeliveryAudience(
+      db,
+      audience,
+      [...new Set(page.map((f) => f.followerApId))].filter(
+        (apId) => !isLocal(apId, baseUrl)
+      )
     );
     if (recipientApIds.length > 0) {
       const planned = await planEndpointsFromActorCache(db, recipientApIds, {
@@ -12912,8 +13262,8 @@ async function processFanoutFollowers(db, env, msg, message) {
     message.ack();
     return;
   }
-  const activityExists = await db.select({ apId: activities.apId }).from(activities).where(eq(activities.apId, msg.activityId)).get();
-  if (!activityExists) {
+  const activity = await loadDeliveryActivity(db, msg.activityId);
+  if (!activity) {
     await completeDeliveryFanoutJob(
       db,
       intent,
@@ -12934,7 +13284,8 @@ async function processFanoutFollowers(db, env, msg, message) {
     env.APP_URL,
     msg.activityId,
     msg.followeeApId,
-    msg.cursor ?? null
+    msg.cursor ?? null,
+    activity.audience
   );
   if (capped && nextCursor !== null) {
     await sendQueueMessage(env, {
@@ -12966,8 +13317,8 @@ async function processFanoutCommunity(db, env, msg, message) {
     message.ack();
     return;
   }
-  const activityExists = await db.select({ apId: activities.apId, actorApId: activities.actorApId }).from(activities).where(eq(activities.apId, msg.activityId)).get();
-  if (!activityExists) {
+  const activity = await loadDeliveryActivity(db, msg.activityId);
+  if (!activity) {
     await completeDeliveryFanoutJob(
       db,
       intent,
@@ -12982,7 +13333,7 @@ async function processFanoutCommunity(db, env, msg, message) {
     return;
   }
   const queueEnv = env;
-  const authorApId = activityExists.actorApId;
+  const { actorApId: authorApId, audience } = activity;
   const stage = msg.stage ?? "local_members";
   const cursor = msg.cursor ?? null;
   const enqueueContinuation = async (nextStage, nextCursor) => {
@@ -13003,7 +13354,11 @@ async function processFanoutCommunity(db, env, msg, message) {
       conditions.push(sql`${communityMembers.actorApId} > ${cursor}`);
     }
     const page = await db.select({ actorApId: communityMembers.actorApId }).from(communityMembers).where(and(...conditions)).orderBy(communityMembers.actorApId).limit(FANOUT_FOLLOWER_PAGE_SIZE);
-    const localRecipients = page.map((row) => row.actorApId).filter((apId) => isLocal(apId, baseUrl) && apId !== authorApId);
+    const localRecipients = await filterDeliveryAudience(
+      db,
+      audience,
+      page.map((row) => row.actorApId).filter((apId) => isLocal(apId, baseUrl) && apId !== authorApId)
+    );
     if (localRecipients.length > 0) {
       const now = nowIso2();
       const statements = insertMany(
@@ -13051,8 +13406,12 @@ async function processFanoutCommunity(db, env, msg, message) {
     const page = await db.select({ actorApId: follows.followerApId }).from(follows).where(and(...conditions)).orderBy(follows.followerApId).limit(FANOUT_FOLLOWER_PAGE_SIZE);
     pageActorApIds = page.map((row) => row.actorApId);
   }
-  const remoteRecipients = [...new Set(pageActorApIds)].filter(
-    (apId) => !isLocal(apId, baseUrl) && apId !== authorApId
+  const remoteRecipients = await filterDeliveryAudience(
+    db,
+    audience,
+    [...new Set(pageActorApIds)].filter(
+      (apId) => !isLocal(apId, baseUrl) && apId !== authorApId
+    )
   );
   if (remoteRecipients.length > 0) {
     const remoteActivityId = msg.announceActivityId ?? msg.activityId;
@@ -13128,6 +13487,7 @@ var init_queue_batching = __esm({
     init_logger2();
     init_resolution_outbox();
     init_fanout_outbox();
+    init_audience();
     init_actor_resolution();
     init_endpoint_reconcile();
     log17 = logger.child({ component: "delivery.batching" });
@@ -13253,7 +13613,7 @@ async function recordCircuitFailure(db, endpoint) {
       endpoint,
       buildOpenData(recent, consecutiveFailures)
     );
-    log52.warn("Circuit opened", {
+    log54.warn("Circuit opened", {
       event: "delivery.circuit.opened",
       endpoint,
       consecutiveFailures,
@@ -13267,14 +13627,14 @@ async function recordCircuitFailure(db, endpoint) {
     recentOutcomesJson: serializeRecentOutcomes(recent)
   });
 }
-var log52, OPEN_DURATION_MS, HALF_OPEN_PROBES, HALF_OPEN_DEFER_SECONDS, RECENT_WINDOW_SIZE, CONSECUTIVE_FAILURE_THRESHOLD, FAILURE_RATE_THRESHOLD, INITIAL_CIRCUIT_DATA;
+var log54, OPEN_DURATION_MS, HALF_OPEN_PROBES, HALF_OPEN_DEFER_SECONDS, RECENT_WINDOW_SIZE, CONSECUTIVE_FAILURE_THRESHOLD, FAILURE_RATE_THRESHOLD, INITIAL_CIRCUIT_DATA;
 var init_circuit = __esm({
   "node_modules/@takosjp/yurucommu-core/src/backend/lib/delivery/circuit.ts"() {
     init_drizzle_orm();
     init_db2();
     init_transformers();
     init_logger2();
-    log52 = logger.child({ component: "delivery.circuit" });
+    log54 = logger.child({ component: "delivery.circuit" });
     OPEN_DURATION_MS = 5 * 60 * 1e3;
     HALF_OPEN_PROBES = 3;
     HALF_OPEN_DEFER_SECONDS = 30;
@@ -13338,6 +13698,8 @@ async function maybeShadowProbeInbox(db, env, params, deliveryFetch) {
   ).where(eq(actorCache.sharedInbox, params.sharedInboxEndpoint)).limit(1).get();
   const inbox3 = rep?.inbox;
   if (!inbox3 || !isSafeRemoteUrl(inbox3)) return;
+  if (!(await filterDeliveryAudience(db, params.audience, [rep.apId])).length)
+    return;
   if (await isRemoteActorTombstoned(db, rep.apId) || await isActorBlockedStrict(db, rep.apId))
     return;
   const inboxHost = safeEndpointHost(inbox3);
@@ -13386,6 +13748,7 @@ var init_endpoint_transport = __esm({
     init_ap_signing();
     init_blocklist();
     init_ssrf();
+    init_audience();
     init_metrics();
     init_transformers();
     DELIVERY_HTTP_TIMEOUT_MS2 = 8e3;
@@ -13600,11 +13963,17 @@ async function processDeliverEndpoint(db, env, msg, message, bulkhead, deliveryF
       await failJob(db, job.id, "blocked_domain", message, ownership);
       return;
     }
+    const activity = await loadDeliveryActivity(db, job.activityApId);
+    if (!activity) {
+      await failJob(db, job.id, "activity_not_found", message, ownership);
+      return;
+    }
     const firstRecipient = await db.select({ actorApId: deliveryEndpointRecipients.recipientActorApId }).from(deliveryEndpointRecipients).where(eq(deliveryEndpointRecipients.deliveryJobId, job.id)).limit(1).get();
     if (firstRecipient) {
       let hasUnblockedRecipient = false;
+      let hasAllowedRecipient = false;
       let cursor = null;
-      while (!hasUnblockedRecipient) {
+      while (!hasAllowedRecipient) {
         const page = await db.select({ actorApId: deliveryEndpointRecipients.recipientActorApId }).from(deliveryEndpointRecipients).where(
           cursor === null ? eq(deliveryEndpointRecipients.deliveryJobId, job.id) : and(
             eq(deliveryEndpointRecipients.deliveryJobId, job.id),
@@ -13614,25 +13983,31 @@ async function processDeliverEndpoint(db, env, msg, message, bulkhead, deliveryF
         if (page.length === 0) break;
         const recipientIds = page.map((row) => row.actorApId);
         const blocked = await filterBlockedActorApIdsStrict(db, recipientIds);
-        if (recipientIds.some((id) => !blocked.has(id))) {
-          hasUnblockedRecipient = true;
-          break;
-        }
+        const unblocked = recipientIds.filter((id) => !blocked.has(id));
+        hasUnblockedRecipient ||= unblocked.length > 0;
+        hasAllowedRecipient = (await filterDeliveryAudience(db, activity.audience, unblocked)).length > 0;
+        if (hasAllowedRecipient) break;
         cursor = recipientIds[recipientIds.length - 1];
         if (page.length < 90) break;
       }
-      if (!hasUnblockedRecipient) {
-        await failJob(db, job.id, "blocked_actor", message, ownership);
+      if (!hasAllowedRecipient) {
+        await failJob(
+          db,
+          job.id,
+          hasUnblockedRecipient ? "recipient_not_in_audience" : "blocked_actor",
+          message,
+          ownership
+        );
         return;
       }
-    }
-    const activity = await db.select({
-      rawJson: activities.rawJson,
-      actorApId: activities.actorApId,
-      type: activities.type
-    }).from(activities).where(eq(activities.apId, job.activityApId)).get();
-    if (!activity) {
-      await failJob(db, job.id, "activity_not_found", message, ownership);
+    } else if (!await endpointHasDeliveryAudience(db, activity.audience, endpoint)) {
+      await failJob(
+        db,
+        job.id,
+        "recipient_not_in_audience",
+        message,
+        ownership
+      );
       return;
     }
     const sender = await resolveSigningActor(
@@ -13686,7 +14061,7 @@ async function processDeliverEndpoint(db, env, msg, message, bulkhead, deliveryF
         }).where(ownership);
         await recordCircuitSuccess(db, endpoint);
       } catch (e) {
-        log53.error("Post-delivery bookkeeping failed; acking to avoid re-POST", {
+        log55.error("Post-delivery bookkeeping failed; acking to avoid re-POST", {
           event: "delivery.deliver.post_success_update_failed",
           jobId: job.id,
           activityId: job.activityApId,
@@ -13713,12 +14088,13 @@ async function processDeliverEndpoint(db, env, msg, message, bulkhead, deliveryF
               sharedInboxEndpoint: endpoint,
               endpointHost: host,
               sender,
-              body
+              body,
+              audience: activity.audience
             },
             deliveryFetch
           );
         } catch (e) {
-          log53.warn("Shadow probe failed", {
+          log55.warn("Shadow probe failed", {
             event: "delivery.shadow_probe.failed",
             activityId: job.activityApId,
             endpoint,
@@ -13743,7 +14119,7 @@ async function processDeliverEndpoint(db, env, msg, message, bulkhead, deliveryF
         if (recoveryGeneration)
           await resumeEndpointRecovery(db, env, job.id, recoveryGeneration);
       } catch (e) {
-        log53.warn("Endpoint invalidation failed", {
+        log55.warn("Endpoint invalidation failed", {
           event: "delivery.endpoint.invalidation_failed",
           endpoint,
           endpointHost: host,
@@ -13828,7 +14204,7 @@ async function processDeliverEndpoint(db, env, msg, message, bulkhead, deliveryF
     bulkhead.release(host);
   }
 }
-var log53, STALE_PROCESSING_MS2, TRANSIENT_DELIVERY_4XX;
+var log55, STALE_PROCESSING_MS2, TRANSIENT_DELIVERY_4XX;
 var init_queue_delivery = __esm({
   "node_modules/@takosjp/yurucommu-core/src/backend/lib/delivery/queue-delivery.ts"() {
     init_drizzle_orm();
@@ -13843,8 +14219,9 @@ var init_queue_delivery = __esm({
     init_endpoint_jobs();
     init_endpoint_recovery();
     init_queue_transport();
+    init_audience();
     init_endpoint_transport();
-    log53 = logger.child({ component: "delivery.queue" });
+    log55 = logger.child({ component: "delivery.queue" });
     STALE_PROCESSING_MS2 = 2 * 60 * 1e3;
     TRANSIENT_DELIVERY_4XX = /* @__PURE__ */ new Set([
       401,
@@ -17824,7 +18201,7 @@ function getMimeType(path) {
   const ext = path.slice(path.lastIndexOf(".")).toLowerCase();
   return ASSET_RESPONSE_MIME_TYPES[ext] || "application/octet-stream";
 }
-function createStaticFallback(log55) {
+function createStaticFallback(log57) {
   return async (c) => {
     const url = new URL(c.req.url);
     if (isBackendPath(url.pathname)) {
@@ -17874,7 +18251,7 @@ function createStaticFallback(log55) {
           }
         }
       } catch (err) {
-        log55.error("Failed to serve asset from R2", {
+        log57.error("Failed to serve asset from R2", {
           event: "assets.r2.serve_failed",
           error: err
         });
@@ -18525,20 +18902,7 @@ init_ap_ids();
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/actor-display-info.ts
 init_drizzle_orm();
 init_schema2();
-
-// node_modules/@takosjp/yurucommu-core/src/backend/lib/chunk.ts
-var D1_IN_CHUNK = 90;
-function chunkForInClause(items, size = D1_IN_CHUNK) {
-  if (items.length === 0) return [];
-  if (items.length <= size) return [items];
-  const out = [];
-  for (let i = 0; i < items.length; i += size) {
-    out.push(items.slice(i, i + size));
-  }
-  return out;
-}
-
-// node_modules/@takosjp/yurucommu-core/src/backend/lib/actor-display-info.ts
+init_chunk();
 function actorDisplayColumns(table) {
   return {
     apId: table.apId,
@@ -18911,6 +19275,7 @@ function unregisteredActorRowDeleteStatements(db, apId, claimedPublicKeyPem) {
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/media-ownership.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
 var ESCAPES = [
   ...Array.from(
     { length: 10 },
@@ -20725,6 +21090,7 @@ init_logger2();
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/notification-pushers.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
 var MAX_NOTIFICATION_PUSHERS_PER_PRODUCT = 16;
 var MAX_NOTIFICATION_PUSHERS_PER_APP = 8;
 var NOTIFICATION_PUSHER_RETENTION_DAYS = 90;
@@ -22230,6 +22596,7 @@ init_ap_ids();
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/media-deletion-claims.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/staged-media-retention.ts
 init_drizzle_orm();
@@ -22372,6 +22739,7 @@ async function claimedMediaDeletionKeys(db, keys) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/account-teardown.ts
+init_chunk();
 init_queue_batching();
 init_logger2();
 var log18 = logger.child({ component: "actors" });
@@ -23933,6 +24301,7 @@ function registerActorPersonalModerationRoutes(actorsRoute2) {
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/object-delete-cascade.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
 async function loadMediaBlobDeletionJobs(db, keys) {
   const jobs = [];
   for (const chunk of chunkForInClause([...new Set(keys)])) {
@@ -25322,6 +25691,16 @@ function isBoundedHttpActivityId(value) {
     return false;
   }
 }
+function peerFollowActivityId(requesterApId, storedActivityApId, rawJson) {
+  if (!rawJson) return storedActivityApId;
+  try {
+    const parsed = JSON.parse(rawJson);
+    const wireId = parsed && typeof parsed === "object" ? parsed.id : void 0;
+    return typeof wireId === "string" && isTrustedRemoteActivityId(wireId, requesterApId) ? wireId : storedActivityApId;
+  } catch {
+    return storedActivityApId;
+  }
+}
 function isTrustedRemoteActivityId(value, actorApId2, localBaseUrl) {
   if (!isBoundedHttpActivityId(value) || actorApId2.length === 0 || actorApId2.length > MAX_REMOTE_ACTIVITY_ID_LENGTH || actorApId2.trim() !== actorApId2 || /[\u0000-\u001f\u007f]/u.test(actorApId2) || !isSafeRemoteUrl(value) || !isSafeRemoteUrl(actorApId2)) {
     return false;
@@ -25340,177 +25719,7 @@ init_activitypub_actor_cache();
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/post-visibility.ts
 init_drizzle_orm();
 init_db2();
-
-// node_modules/@takosjp/yurucommu-core/src/backend/lib/community-visibility.ts
-init_drizzle_orm();
-init_db2();
-init_db2();
-init_ap_ids();
-var NO_AUDIENCE_PREDICATE = eq(objects.audienceJson, "[]");
-var MEMBERSHIP_REQUIRED_VISIBILITIES = ["private"];
-function communityRequiresMembership(visibility) {
-  return MEMBERSHIP_REQUIRED_VISIBILITIES.includes(
-    visibility ?? "public"
-  );
-}
-function communityReadAdmissionSql(receipt, viewer) {
-  return sql`NOT EXISTS (SELECT 1 FROM json_each(json_extract(${receipt}, '$.ids')) AS requested
-    WHERE EXISTS (SELECT 1 FROM ${communities} WHERE ${communities.apId} = requested.value)
-      != EXISTS (SELECT 1 FROM json_each(json_extract(${receipt}, '$.rows')) AS retained
-        WHERE json_extract(retained.value, '$.apId') = requested.value))
-    AND NOT EXISTS (SELECT 1 FROM json_each(json_extract(${receipt}, '$.rows')) AS retained
-      WHERE NOT EXISTS (SELECT 1 FROM ${communities}
-        WHERE ${communities.apId} = json_extract(retained.value, '$.apId')
-          AND ${communities.visibility} IS json_extract(retained.value, '$.visibility')
-          AND ${communities.deletedAt} IS json_extract(retained.value, '$.deletedAt')))
-    AND (json_extract(${receipt}, '$.memberCommunity') IS NULL OR EXISTS (
-      SELECT 1 FROM ${communityMembers}
-      WHERE ${communityMembers.communityApId} = json_extract(${receipt}, '$.memberCommunity')
-        AND ${communityMembers.actorApId} = ${viewer}))`;
-}
-function communityApIdsFor(obj) {
-  const ids = /* @__PURE__ */ new Set();
-  if (obj.communityApId) ids.add(obj.communityApId);
-  const audience = safeJsonParse(obj.audienceJson ?? "[]", []);
-  if (Array.isArray(audience)) {
-    for (const entry of audience) {
-      if (typeof entry === "string" && entry.length > 0) ids.add(entry);
-    }
-  }
-  return [...ids];
-}
-async function canViewerReadObject(db, obj, viewerApId, onAllowed) {
-  const communityIds = communityApIdsFor(obj);
-  if (communityIds.length === 0) {
-    onAllowed?.({ ids: [], rows: [], memberCommunity: null });
-    return true;
-  }
-  const communityRows = [];
-  for (const chunk of chunkForInClause(communityIds)) {
-    const rows = await db.select({
-      apId: communities.apId,
-      visibility: communities.visibility,
-      deletedAt: communities.deletedAt
-    }).from(communities).where(inArray(communities.apId, chunk));
-    communityRows.push(...rows);
-  }
-  if (communityRows.some((row) => row.deletedAt !== null)) return false;
-  const storyCommunityApId = obj.type === "Story" && obj.communityApId ? obj.communityApId : null;
-  const privateRows = communityRows.filter(
-    (row) => communityRequiresMembership(row.visibility)
-  );
-  if (privateRows.length === 0 && !storyCommunityApId) {
-    onAllowed?.({
-      ids: communityIds,
-      rows: communityRows,
-      memberCommunity: null
-    });
-    return true;
-  }
-  if (!viewerApId) return false;
-  if (storyCommunityApId) {
-    const storyMembership = await db.select({ communityApId: communityMembers.communityApId }).from(communityMembers).where(
-      and(
-        eq(communityMembers.communityApId, storyCommunityApId),
-        eq(communityMembers.actorApId, viewerApId)
-      )
-    ).limit(1).get();
-    if (!storyMembership) return false;
-  }
-  const otherPrivateApIds = privateRows.map((r) => r.apId).filter((id) => id !== storyCommunityApId);
-  let membership;
-  if (otherPrivateApIds.length > 0) {
-    for (const chunk of chunkForInClause(otherPrivateApIds)) {
-      membership = await db.select({ communityApId: communityMembers.communityApId }).from(communityMembers).where(
-        and(
-          inArray(communityMembers.communityApId, chunk),
-          eq(communityMembers.actorApId, viewerApId)
-        )
-      ).limit(1).get();
-      if (membership) break;
-    }
-    if (!membership) return false;
-  }
-  onAllowed?.({
-    ids: communityIds,
-    rows: communityRows,
-    memberCommunity: storyCommunityApId ?? membership?.communityApId ?? null
-  });
-  return true;
-}
-async function communityReadableApIds(db, objs, viewerApId) {
-  const readable = /* @__PURE__ */ new Set();
-  const perObjectCommunityIds = /* @__PURE__ */ new Map();
-  const unionIds = /* @__PURE__ */ new Set();
-  for (const o of objs) {
-    const ids = communityApIdsFor(o);
-    perObjectCommunityIds.set(o.apId, ids);
-    for (const id of ids) unionIds.add(id);
-  }
-  if (unionIds.size === 0) {
-    for (const o of objs) readable.add(o.apId);
-    return readable;
-  }
-  const privateSet = /* @__PURE__ */ new Set();
-  const deletedSet = /* @__PURE__ */ new Set();
-  for (const chunk of chunkForInClause([...unionIds])) {
-    const rows = await db.select({
-      apId: communities.apId,
-      visibility: communities.visibility,
-      deletedAt: communities.deletedAt
-    }).from(communities).where(inArray(communities.apId, chunk));
-    for (const row of rows) {
-      if (row.deletedAt !== null) deletedSet.add(row.apId);
-      else if (communityRequiresMembership(row.visibility))
-        privateSet.add(row.apId);
-    }
-  }
-  const storyMemberRequiredSet = /* @__PURE__ */ new Set();
-  for (const o of objs) {
-    if (o.type === "Story" && o.communityApId && (!viewerApId || o.attributedTo !== viewerApId)) {
-      storyMemberRequiredSet.add(o.communityApId);
-    }
-  }
-  const memberCheckSet = /* @__PURE__ */ new Set([...privateSet, ...storyMemberRequiredSet]);
-  const viewerMemberSet = /* @__PURE__ */ new Set();
-  if (viewerApId && memberCheckSet.size > 0) {
-    for (const chunk of chunkForInClause([...memberCheckSet])) {
-      const rows = await db.select({ communityApId: communityMembers.communityApId }).from(communityMembers).where(
-        and(
-          inArray(communityMembers.communityApId, chunk),
-          eq(communityMembers.actorApId, viewerApId)
-        )
-      );
-      for (const r of rows) viewerMemberSet.add(r.communityApId);
-    }
-  }
-  for (const o of objs) {
-    const communityIds = perObjectCommunityIds.get(o.apId) ?? [];
-    if (communityIds.some((id) => deletedSet.has(id))) continue;
-    if (o.type === "Story" && o.communityApId) {
-      if (viewerApId && o.attributedTo === viewerApId) {
-        readable.add(o.apId);
-      } else if (viewerApId && viewerMemberSet.has(o.communityApId)) {
-        const otherPrivate = communityIds.filter(
-          (id) => id !== o.communityApId && privateSet.has(id)
-        );
-        if (otherPrivate.length === 0 || otherPrivate.some((id) => viewerMemberSet.has(id))) {
-          readable.add(o.apId);
-        }
-      }
-      continue;
-    }
-    const privateForObj = communityIds.filter((id) => privateSet.has(id));
-    if (privateForObj.length === 0) {
-      readable.add(o.apId);
-    } else if (privateForObj.some((id) => viewerMemberSet.has(id))) {
-      readable.add(o.apId);
-    }
-  }
-  return readable;
-}
-
-// node_modules/@takosjp/yurucommu-core/src/backend/lib/post-visibility.ts
+init_community_visibility();
 init_ap_ids();
 init_personal_actor_moderation();
 init_blocklist();
@@ -25756,20 +25965,7 @@ async function resolvePeerFollowActivityId(db, requesterApId, storedActivityApId
   } catch {
     return storedActivityApId;
   }
-  if (!rawJson) return storedActivityApId;
-  let wireId;
-  try {
-    const parsed = JSON.parse(rawJson);
-    const candidate = parsed && typeof parsed === "object" ? parsed.id : void 0;
-    if (typeof candidate !== "string") return storedActivityApId;
-    wireId = candidate;
-  } catch {
-    return storedActivityApId;
-  }
-  if (!isTrustedRemoteActivityId(wireId, requesterApId)) {
-    return storedActivityApId;
-  }
-  return wireId;
+  return peerFollowActivityId(requesterApId, storedActivityApId, rawJson);
 }
 async function prepareResponseIfRemote(env, db, baseUrl, type, actorId, requesterApId, originalActivityApId) {
   if (isLocal(requesterApId, baseUrl)) return null;
@@ -26247,6 +26443,7 @@ var follow_default = follow;
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/timeline.ts
 init_drizzle_orm();
 init_db2();
+init_community_visibility();
 init_ap_ids();
 init_feed_exclude();
 
@@ -26254,6 +26451,7 @@ init_feed_exclude();
 init_drizzle_orm();
 init_db2();
 init_ap_ids();
+init_chunk();
 var POST_FEED_COLUMNS = postFeedColumns();
 function selectTimelineRows(db, conditions, limit, offset) {
   return db.select(POST_FEED_COLUMNS).from(objects).where(and(...conditions)).orderBy(desc(objects.published), desc(objects.apId)).limit(limit + 1).offset(offset);
@@ -26818,201 +27016,13 @@ async function loadInteractionFlags(db, actorApId2, objectApIds) {
   };
 }
 
-// node_modules/@takosjp/yurucommu-core/src/backend/routes/posts/activity-fanout.ts
-init_drizzle_orm();
-init_db2();
-init_ap_ids();
-init_fanout_outbox();
-init_logger2();
-var log23 = logger.child({ component: "posts.queries" });
-function mergeCc(cc, extra) {
-  const seen = new Set(cc);
-  const out = [...cc];
-  for (const iri of extra) {
-    if (iri && !seen.has(iri)) {
-      seen.add(iri);
-      out.push(iri);
-    }
-  }
-  return out;
-}
-function assertNever2(x) {
-  throw new Error(`Unhandled visibility: ${JSON.stringify(x)}`);
-}
-function classifyVisibility(value) {
-  switch (value) {
-    case "public":
-    case "unlisted":
-    case "followers":
-    case "direct":
-      return value;
-    default:
-      return "direct";
-  }
-}
-var PUBLIC_URL = "https://www.w3.org/ns/activitystreams#Public";
-function buildAddressing(visibility, followersUrl) {
-  const publicUrl = PUBLIC_URL;
-  const narrowed = classifyVisibility(visibility);
-  switch (narrowed) {
-    case "public":
-      return { to: [publicUrl], cc: [followersUrl] };
-    case "unlisted":
-      return { to: [followersUrl], cc: [publicUrl] };
-    case "followers":
-      return { to: [followersUrl], cc: [] };
-    case "direct":
-      return { to: [], cc: [] };
-    default:
-      return assertNever2(narrowed);
-  }
-}
-function buildCommunityObjectAddressing(visibility, community) {
-  if (!community) {
-    return { to: [], cc: [], audience: [] };
-  }
-  const narrowed = classifyVisibility(visibility);
-  const to = [community.apId, community.followersUrl];
-  const cc = [];
-  if (narrowed === "public" || narrowed === "unlisted") {
-    cc.push(PUBLIC_URL);
-  }
-  return { to, cc, audience: [community.apId] };
-}
-async function preparePersistAndFanout(db, env, activity, objectApIdValue) {
-  const preparedFanout = await prepareDeliveryFanoutJob(db, {
-    kind: "followers",
-    activityId: activity.id,
-    targetApId: activity.actor
-  });
-  return {
-    statements: [
-      db.insert(activities).values({
-        apId: activity.id,
-        type: activity.type,
-        actorApId: activity.actor,
-        objectApId: objectApIdValue,
-        rawJson: JSON.stringify(activity),
-        direction: "outbound"
-      }),
-      preparedFanout.statement
-    ],
-    async publish() {
-      try {
-        await enqueueFanoutToFollowers(env, activity.id, activity.actor);
-      } catch (err) {
-        log23.error("Failed to enqueue federation fanout", {
-          event: "posts.fanout.enqueue_failed",
-          activityType: activity.type,
-          activityId: activity.id,
-          actor: activity.actor,
-          error: err
-        });
-      }
-    }
-  };
-}
-async function preparePersistAndFanoutToCommunity(db, env, activity, objectApIdValue, communityApId2) {
-  let isPublicCommunity = false;
-  if (activity.type === "Create") {
-    const row = await db.select({ visibility: communities.visibility }).from(communities).where(
-      and(eq(communities.apId, communityApId2), isNull(communities.deletedAt))
-    ).get();
-    if (!row) {
-      log23.warn("Skipped fanout for a retired community", {
-        event: "posts.fanout.community_retired",
-        activityId: activity.id,
-        communityApId: communityApId2
-      });
-      return {
-        statements: [
-          db.insert(activities).values({
-            apId: activity.id,
-            type: activity.type,
-            actorApId: activity.actor,
-            objectApId: objectApIdValue,
-            rawJson: JSON.stringify(activity),
-            direction: "outbound"
-          })
-        ],
-        async publish() {
-        }
-      };
-    }
-    isPublicCommunity = row.visibility === "public";
-  }
-  let announceActivityId;
-  let announceStatement;
-  if (activity.type === "Create" && isPublicCommunity) {
-    const baseUrl = env.APP_URL;
-    announceActivityId = activityApId(baseUrl, generateId());
-    const announce = {
-      "@context": "https://www.w3.org/ns/activitystreams",
-      id: announceActivityId,
-      type: "Announce",
-      actor: communityApId2,
-      object: objectApIdValue,
-      to: [`${communityApId2}/followers`],
-      cc: [PUBLIC_URL],
-      published: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    announceStatement = db.insert(activities).values({
-      apId: announceActivityId,
-      type: "Announce",
-      actorApId: communityApId2,
-      objectApId: objectApIdValue,
-      rawJson: JSON.stringify(announce),
-      direction: "outbound"
-    });
-  }
-  const preparedFanout = await prepareDeliveryFanoutJob(db, {
-    kind: "community",
-    activityId: activity.id,
-    targetApId: communityApId2,
-    ...announceActivityId ? { announceActivityId } : {}
-  });
-  const statements = [
-    db.insert(activities).values({
-      apId: activity.id,
-      type: activity.type,
-      actorApId: activity.actor,
-      objectApId: objectApIdValue,
-      rawJson: JSON.stringify(activity),
-      direction: "outbound"
-    })
-  ];
-  if (announceStatement) statements.push(announceStatement);
-  statements.push(preparedFanout.statement);
-  return {
-    statements,
-    async publish() {
-      try {
-        await enqueueFanoutToCommunity(
-          env,
-          activity.id,
-          communityApId2,
-          announceActivityId
-        );
-      } catch (err) {
-        log23.error("Failed to enqueue community federation fanout", {
-          event: "posts.fanout.community_enqueue_failed",
-          activityType: activity.type,
-          activityId: activity.id,
-          actor: activity.actor,
-          communityApId: communityApId2,
-          error: err
-        });
-      }
-    }
-  };
-}
-
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/post-mentions.ts
 init_drizzle_orm();
 init_db2();
 init_ap_ids();
+init_chunk();
 init_logger2();
-var log24 = logger.child({ component: "posts.helpers" });
+var log23 = logger.child({ component: "posts.helpers" });
 var MENTION_REGEX = /@([a-zA-Z0-9_]+(?:@[a-zA-Z0-9.-]+)?)/g;
 function extractMentions(content) {
   const matches = Array.from(content.matchAll(MENTION_REGEX), (m) => m[1]);
@@ -27123,7 +27133,7 @@ async function resolvePostMentions(db, params) {
         if (remote) remoteMentionedActorApIds.push(mentionedActorApId);
       }
     } catch (e) {
-      log24.error("Failed to process mention", {
+      log23.error("Failed to process mention", {
         event: "posts.mention.processing_failed",
         mention,
         error: e
@@ -27191,7 +27201,7 @@ async function persistPostMentionProjections(db, params) {
         await runBatch(db, statements);
       }
     } catch (e) {
-      log24.error("Failed to atomically persist mention notifications", {
+      log23.error("Failed to atomically persist mention notifications", {
         event: "posts.mention.notification_persist_failed",
         error: e
       });
@@ -27584,6 +27594,7 @@ function validateSummaryEdit(summary) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/posts/routes.ts
+init_community_visibility();
 init_logger2();
 init_feed_exclude();
 
@@ -27604,10 +27615,202 @@ var OBJECT_CONTEXT = [
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/posts/federation.ts
 init_ap_ids();
 init_ssrf();
+init_audience();
 init_resolution_outbox();
 init_logger2();
+
+// node_modules/@takosjp/yurucommu-core/src/backend/routes/posts/activity-fanout.ts
+init_drizzle_orm();
+init_db2();
+init_ap_ids();
+init_fanout_outbox();
+init_logger2();
+var log24 = logger.child({ component: "posts.queries" });
+function mergeCc(cc, extra) {
+  const seen = new Set(cc);
+  const out = [...cc];
+  for (const iri of extra) {
+    if (iri && !seen.has(iri)) {
+      seen.add(iri);
+      out.push(iri);
+    }
+  }
+  return out;
+}
+function assertNever2(x) {
+  throw new Error(`Unhandled visibility: ${JSON.stringify(x)}`);
+}
+function classifyVisibility(value) {
+  switch (value) {
+    case "public":
+    case "unlisted":
+    case "followers":
+    case "direct":
+      return value;
+    default:
+      return "direct";
+  }
+}
+var PUBLIC_URL = "https://www.w3.org/ns/activitystreams#Public";
+function buildAddressing(visibility, followersUrl) {
+  const publicUrl = PUBLIC_URL;
+  const narrowed = classifyVisibility(visibility);
+  switch (narrowed) {
+    case "public":
+      return { to: [publicUrl], cc: [followersUrl] };
+    case "unlisted":
+      return { to: [followersUrl], cc: [publicUrl] };
+    case "followers":
+      return { to: [followersUrl], cc: [] };
+    case "direct":
+      return { to: [], cc: [] };
+    default:
+      return assertNever2(narrowed);
+  }
+}
+function buildCommunityObjectAddressing(visibility, community) {
+  if (!community) {
+    return { to: [], cc: [], audience: [] };
+  }
+  const narrowed = classifyVisibility(visibility);
+  const to = [community.apId, community.followersUrl];
+  const cc = [];
+  if (narrowed === "public" || narrowed === "unlisted") {
+    cc.push(PUBLIC_URL);
+  }
+  return { to, cc, audience: [community.apId] };
+}
+async function preparePersistAndFanout(db, env, activity, objectApIdValue) {
+  const preparedFanout = await prepareDeliveryFanoutJob(db, {
+    kind: "followers",
+    activityId: activity.id,
+    targetApId: activity.actor
+  });
+  return {
+    statements: [
+      db.insert(activities).values({
+        apId: activity.id,
+        type: activity.type,
+        actorApId: activity.actor,
+        objectApId: objectApIdValue,
+        rawJson: JSON.stringify(activity),
+        direction: "outbound"
+      }),
+      preparedFanout.statement
+    ],
+    async publish() {
+      try {
+        await enqueueFanoutToFollowers(env, activity.id, activity.actor);
+      } catch (err) {
+        log24.error("Failed to enqueue federation fanout", {
+          event: "posts.fanout.enqueue_failed",
+          activityType: activity.type,
+          activityId: activity.id,
+          actor: activity.actor,
+          error: err
+        });
+      }
+    }
+  };
+}
+async function preparePersistAndFanoutToCommunity(db, env, activity, objectApIdValue, communityApId2) {
+  let isPublicCommunity = false;
+  if (activity.type === "Create") {
+    const row = await db.select({ visibility: communities.visibility }).from(communities).where(
+      and(eq(communities.apId, communityApId2), isNull(communities.deletedAt))
+    ).get();
+    if (!row) {
+      log24.warn("Skipped fanout for a retired community", {
+        event: "posts.fanout.community_retired",
+        activityId: activity.id,
+        communityApId: communityApId2
+      });
+      return {
+        statements: [
+          db.insert(activities).values({
+            apId: activity.id,
+            type: activity.type,
+            actorApId: activity.actor,
+            objectApId: objectApIdValue,
+            rawJson: JSON.stringify(activity),
+            direction: "outbound"
+          })
+        ],
+        async publish() {
+        }
+      };
+    }
+    isPublicCommunity = row.visibility === "public";
+  }
+  let announceActivityId;
+  let announceStatement;
+  if (activity.type === "Create" && isPublicCommunity) {
+    const baseUrl = env.APP_URL;
+    announceActivityId = activityApId(baseUrl, generateId());
+    const announce = {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: announceActivityId,
+      type: "Announce",
+      actor: communityApId2,
+      object: objectApIdValue,
+      to: [`${communityApId2}/followers`],
+      cc: [PUBLIC_URL],
+      published: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    announceStatement = db.insert(activities).values({
+      apId: announceActivityId,
+      type: "Announce",
+      actorApId: communityApId2,
+      objectApId: objectApIdValue,
+      rawJson: JSON.stringify(announce),
+      direction: "outbound"
+    });
+  }
+  const preparedFanout = await prepareDeliveryFanoutJob(db, {
+    kind: "community",
+    activityId: activity.id,
+    targetApId: communityApId2,
+    ...announceActivityId ? { announceActivityId } : {}
+  });
+  const statements = [
+    db.insert(activities).values({
+      apId: activity.id,
+      type: activity.type,
+      actorApId: activity.actor,
+      objectApId: objectApIdValue,
+      rawJson: JSON.stringify(activity),
+      direction: "outbound"
+    })
+  ];
+  if (announceStatement) statements.push(announceStatement);
+  statements.push(preparedFanout.statement);
+  return {
+    statements,
+    async publish() {
+      try {
+        await enqueueFanoutToCommunity(
+          env,
+          activity.id,
+          communityApId2,
+          announceActivityId
+        );
+      } catch (err) {
+        log24.error("Failed to enqueue community federation fanout", {
+          event: "posts.fanout.community_enqueue_failed",
+          activityType: activity.type,
+          activityId: activity.id,
+          actor: activity.actor,
+          communityApId: communityApId2,
+          error: err
+        });
+      }
+    }
+  };
+}
+
+// node_modules/@takosjp/yurucommu-core/src/backend/routes/posts/federation.ts
 var log25 = logger.child({ component: "posts.federation" });
-var PUBLIC_COLLECTION = "https://www.w3.org/ns/activitystreams#Public";
+var PUBLIC_COLLECTION2 = "https://www.w3.org/ns/activitystreams#Public";
 async function prepareCreatedPostFederation(input) {
   const {
     db,
@@ -27747,7 +27950,21 @@ async function prepareCreatedPostFederation(input) {
         baseUrl,
         now: published
       });
-      for (const recipient of new Set(remoteRecipients)) {
+      const allowedRecipients = remoteRecipients.length === 0 ? [] : await filterDeliveryAudience(
+        db,
+        await resolveDeliveryAudience(db, {
+          type: createActivity.type,
+          actorApId: actorApId2,
+          objectApId: postApId,
+          wire: createActivity,
+          object: {
+            visibility,
+            communityApId: community?.apId ?? null
+          }
+        }),
+        [...new Set(remoteRecipients)]
+      );
+      for (const recipient of allowedRecipients) {
         try {
           await enqueueDeliveryToActor(env, createActivity.id, recipient);
         } catch (error) {
@@ -27765,14 +27982,15 @@ async function prepareCreatedPostFederation(input) {
     }
   };
 }
-async function prepareDeletedPostFederation(input) {
-  const { db, env, actorApId: actorApId2, post } = input;
+async function preparePostChangeFederation(input) {
+  const { db, env, activity, post } = input;
   const baseUrl = env.APP_URL;
-  const originalTo = safeJsonParse(post.toJson, []);
-  const originalCc = safeJsonParse(post.ccJson, []);
   const explicitRecipients = /* @__PURE__ */ new Set();
-  for (const iri of [...originalTo, ...originalCc]) {
-    if (iri && iri !== PUBLIC_COLLECTION && !iri.endsWith("/followers") && !isLocal(iri, baseUrl) && isSafeRemoteUrl(iri)) {
+  for (const iri of [
+    ...safeJsonParse(post.toJson, []),
+    ...safeJsonParse(post.ccJson, [])
+  ]) {
+    if (iri && iri !== PUBLIC_COLLECTION2 && !iri.endsWith("/followers") && !isLocal(iri, baseUrl) && isSafeRemoteUrl(iri)) {
       explicitRecipients.add(iri);
     }
   }
@@ -27782,54 +28000,46 @@ async function prepareDeletedPostFederation(input) {
       explicitRecipients.add(parent.attributedTo);
     }
   }
-  const deleteActivity = {
-    "@context": "https://www.w3.org/ns/activitystreams",
-    id: activityApId(baseUrl, generateId()),
-    type: "Delete",
-    actor: actorApId2,
-    to: originalTo,
-    cc: originalCc,
-    object: { id: post.apId, type: "Tombstone" }
-  };
+  const audience = await resolveDeliveryAudience(db, {
+    type: activity.type,
+    actorApId: activity.actor,
+    objectApId: post.apId,
+    wire: activity,
+    object: post
+  });
+  const recipients = await filterDeliveryAudience(db, audience, [
+    ...explicitRecipients
+  ]);
   let statements;
   let publish = async () => {
   };
-  if (post.visibility === "direct") {
+  if (audience !== null && audience.memberOf.length === 0) {
     const prepared = await prepareDeliveryResolutionJobs(
       db,
-      [...explicitRecipients].map((recipientActorApId) => ({
-        activityId: deleteActivity.id,
+      recipients.map((recipientActorApId) => ({
+        activityId: activity.id,
         recipientActorApId
       }))
     );
     statements = [
       db.insert(activities).values({
-        apId: deleteActivity.id,
-        type: deleteActivity.type,
-        actorApId: deleteActivity.actor,
+        apId: activity.id,
+        type: activity.type,
+        actorApId: activity.actor,
         objectApId: post.apId,
-        rawJson: JSON.stringify(deleteActivity),
+        rawJson: JSON.stringify(activity),
         direction: "outbound"
       }),
       ...prepared.statements
     ];
-  } else if (post.communityApId) {
-    const prepared = await preparePersistAndFanoutToCommunity(
+  } else {
+    const prepared = post.communityApId ? await preparePersistAndFanoutToCommunity(
       db,
       env,
-      deleteActivity,
+      activity,
       post.apId,
       post.communityApId
-    );
-    statements = prepared.statements;
-    publish = prepared.publish;
-  } else {
-    const prepared = await preparePersistAndFanout(
-      db,
-      env,
-      deleteActivity,
-      post.apId
-    );
+    ) : await preparePersistAndFanout(db, env, activity, post.apId);
     statements = prepared.statements;
     publish = prepared.publish;
   }
@@ -27837,27 +28047,50 @@ async function prepareDeletedPostFederation(input) {
     statements,
     async complete() {
       await publish();
-      for (const recipient of explicitRecipients) {
+      for (const recipient of recipients) {
         try {
-          await enqueueDeliveryToActor(env, deleteActivity.id, recipient);
+          await enqueueDeliveryToActor(env, activity.id, recipient);
         } catch (error) {
-          log25.error("Failed to enqueue explicit Delete delivery", {
-            event: "posts.delete.delivery_enqueue_failed",
-            activityId: deleteActivity.id,
+          log25.error("Failed to enqueue explicit delivery of a post change", {
+            event: `posts.${activity.type.toLowerCase()}.delivery_enqueue_failed`,
+            activityId: activity.id,
             recipient,
             error
           });
         }
       }
-      return deleteActivity.id;
     }
   };
+}
+async function prepareDeletedPostFederation(input) {
+  const { db, env, actorApId: actorApId2, post } = input;
+  const to = safeJsonParse(post.toJson, []);
+  const cc = safeJsonParse(post.ccJson, []);
+  return await preparePostChangeFederation({
+    db,
+    env,
+    post,
+    activity: {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: activityApId(env.APP_URL, generateId()),
+      type: "Delete",
+      actor: actorApId2,
+      // The object is gone when the queue checks the recipients, so a Delete
+      // of a community object must name the community itself. A Story has no
+      // stored addressing.
+      to: to.length === 0 && cc.length === 0 && post.communityApId ? [`${post.communityApId}/followers`] : to,
+      cc,
+      object: { id: post.apId, type: "Tombstone" }
+    }
+  });
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/posts/delete-mutation.ts
 init_drizzle_orm();
 init_db2();
+init_community_visibility();
 async function deleteAuthorizedPost(db, request, actor, post, descriptorTiming) {
+  if (await isGroupChatMessage(db, post)) return false;
   const [cascade, federation] = await Promise.all([
     prepareObjectDeleteCascade(db, post.apId, request.env.MEDIA),
     prepareDeletedPostFederation({
@@ -27878,6 +28111,7 @@ async function deleteAuthorizedPost(db, request, actor, post, descriptorTiming) 
   await runBatch(db, statements);
   await purgeMediaBlobDeletionJobs(db, request.env.MEDIA, cascade.mediaKeys);
   await federation.complete();
+  return true;
 }
 function buildPostDeletionBatch(db, actor, post, cascade, federation, descriptorTiming) {
   const objectExists = sql`EXISTS (SELECT 1 FROM ${objects} WHERE ${objects.apId} = ${post.apId})`;
@@ -28200,6 +28434,9 @@ posts.patch("/:id", async (c) => {
   if (post.attributedTo !== actor.ap_id) {
     return c.json({ error: "Forbidden" }, 403);
   }
+  if (await isGroupChatMessage(db, post) || !await canViewerReadObjectFull(db, post, actor.ap_id)) {
+    return c.json({ error: "Post not found" }, 404);
+  }
   const contentCheck = validateContentEdit(body.content);
   if (!contentCheck.ok) return c.json({ error: contentCheck.error }, 400);
   const trimmedContent = contentCheck.ok ? contentCheck.trimmed : void 0;
@@ -28258,18 +28495,17 @@ posts.patch("/:id", async (c) => {
       updated: now
     }
   };
-  const preparedFanout = post.communityApId ? await preparePersistAndFanoutToCommunity(
+  const federation = await preparePostChangeFederation({
     db,
-    c.env,
-    updateActivity,
-    post.apId,
-    post.communityApId
-  ) : await preparePersistAndFanout(db, c.env, updateActivity, post.apId);
+    env: c.env,
+    activity: updateActivity,
+    post
+  });
   await runBatch(db, [
     db.update(objects).set(updateData).where(eq(objects.apId, post.apId)),
-    ...preparedFanout.statements
+    ...federation.statements
   ]);
-  await preparedFanout.publish();
+  await federation.complete();
   return c.json({
     success: true,
     post: {
@@ -28293,7 +28529,9 @@ posts.delete("/:id", async (c) => {
   if (post.attributedTo !== actor.ap_id) {
     return c.json({ error: "Forbidden" }, 403);
   }
-  await deleteAuthorizedPost(db, c, actor, post, "eager");
+  if (!await deleteAuthorizedPost(db, c, actor, post, "eager")) {
+    return c.json({ error: "Post not found" }, 404);
+  }
   return c.json({ success: true });
 });
 var routes_default = posts;
@@ -28302,9 +28540,11 @@ var routes_default = posts;
 init_db2();
 init_drizzle_orm();
 init_ap_ids();
+init_community_visibility();
 init_logger2();
 init_feed_exclude();
 init_blocklist();
+init_chunk();
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/post-like-mutation.ts
 init_drizzle_orm();
@@ -29045,10 +29285,12 @@ var notes_default = notes;
 init_drizzle_orm();
 init_ap_ids();
 init_db2();
+init_community_visibility();
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/notification-inbox-state.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
 init_notification_eligibility();
 var MAX_ARCHIVE_BATCH_SIZE = 90;
 var MAX_READ_BATCH_SIZE = 90;
@@ -29534,6 +29776,7 @@ init_feed_exclude();
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/actor-tombstones.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
 init_logger2();
 var log29 = logger.child({ component: "actors" });
 var TOMBSTONE_REAP_AFTER_MS = 24 * 60 * 60 * 1e3;
@@ -30075,6 +30318,7 @@ function buildStoryResponse(s, author, allVotes, userVotes) {
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/story-retention.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
 var STORY_CLEANUP_BATCH = 200;
 async function cleanupExpiredStories(db, media2) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -30486,7 +30730,7 @@ stories.post("/delete", async (c) => {
   const body = await c.req.json();
   if (!body.ap_id) return c.json({ error: "ap_id required" }, 400);
   const apId = body.ap_id;
-  const story = await db.select().from(objects).where(eq(objects.apId, apId)).get();
+  const story = await db.select().from(objects).where(and(eq(objects.apId, apId), eq(objects.type, "Story"))).get();
   if (!story) return c.json({ error: "Story not found" }, 404);
   if (story.attributedTo !== actor.ap_id) {
     return c.json({ error: "Forbidden" }, 403);
@@ -31035,6 +31279,7 @@ function selectTrendingPostContents(db, sinceDate) {
 init_drizzle_orm();
 init_db2();
 init_ap_ids();
+init_chunk();
 async function loadLikedPostIds(db, actorApId2, postApIds) {
   if (!actorApId2 || postApIds.length === 0) return /* @__PURE__ */ new Set();
   const liked = /* @__PURE__ */ new Set();
@@ -31527,6 +31772,9 @@ async function requireManager(db, communityApIdVal, actorApId2) {
   return member;
 }
 
+// node_modules/@takosjp/yurucommu-core/src/backend/routes/communities/routes.ts
+init_community_visibility();
+
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/communities/community-read-view.ts
 init_drizzle_orm();
 init_db2();
@@ -31608,7 +31856,119 @@ function projectCommunityDetail(community, viewer) {
   };
 }
 
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/private-community-follows.ts
+init_drizzle_orm();
+init_db2();
+init_ap_ids();
+init_blocklist();
+init_community_visibility();
+init_resolution_outbox();
+init_logger2();
+var log34 = logger.child({ component: "community.follows" });
+var GROUP_PATH = "/ap/groups/";
+var PAGE_SIZE2 = 50;
+var MAX_PAGES = 10;
+async function endRemoteFollowsOfPrivateCommunities(env, db = env.DB_INSTANCE, communityApId2) {
+  let ended = 0;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const rows = await db.select({
+      followerApId: follows.followerApId,
+      groupApId: follows.followingApId,
+      followActivityApId: follows.activityApId,
+      rawJson: activities.rawJson
+    }).from(communities).innerJoin(follows, eq(follows.followingApId, communities.apId)).leftJoin(activities, eq(activities.apId, follows.activityApId)).where(
+      and(
+        inArray(communities.visibility, [
+          ...MEMBERSHIP_REQUIRED_VISIBILITIES
+        ]),
+        isNull(communities.deletedAt),
+        communityApId2 ? eq(communities.apId, communityApId2) : void 0,
+        sql`substr(${follows.followerApId}, 1, instr(${communities.apId}, ${GROUP_PATH}))
+            <> substr(${communities.apId}, 1, instr(${communities.apId}, ${GROUP_PATH}))`
+      )
+    ).orderBy(asc(follows.followingApId), asc(follows.followerApId)).limit(PAGE_SIZE2);
+    const baseUrlOf = (groupApId) => groupApId.slice(0, groupApId.indexOf(GROUP_PATH));
+    const remote = rows.filter(
+      (row) => !isLocal(row.followerApId, baseUrlOf(row.groupApId))
+    );
+    if (remote.length === 0) break;
+    const blocked = await filterBlockedActorApIdsStrict(db, [
+      ...new Set(remote.map((row) => row.followerApId))
+    ]);
+    const published = (/* @__PURE__ */ new Date()).toISOString();
+    const rejects = remote.flatMap((row) => {
+      if (!row.followActivityApId || blocked.has(row.followerApId)) return [];
+      const id = activityApId(baseUrlOf(row.groupApId), generateId());
+      const object = peerFollowActivityId(
+        row.followerApId,
+        row.followActivityApId,
+        row.rawJson
+      );
+      return [
+        {
+          recipientActorApId: row.followerApId,
+          activity: {
+            apId: id,
+            type: "Reject",
+            actorApId: row.groupApId,
+            objectApId: object,
+            rawJson: JSON.stringify({
+              "@context": "https://www.w3.org/ns/activitystreams",
+              id,
+              type: "Reject",
+              actor: row.groupApId,
+              object,
+              published
+            }),
+            direction: "outbound"
+          }
+        }
+      ];
+    });
+    const resolutions = await prepareDeliveryResolutionJobs(
+      db,
+      rejects.map(({ activity, recipientActorApId }) => ({
+        activityId: activity.apId,
+        recipientActorApId
+      }))
+    );
+    const edges = JSON.stringify(
+      remote.map((row) => [row.followerApId, row.groupApId])
+    );
+    await runBatch(db, [
+      db.delete(follows).where(
+        sql`(${follows.followerApId}, ${follows.followingApId}) IN (
+            SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+            FROM json_each(${edges}))`
+      ),
+      ...insertMany(
+        db,
+        activities,
+        rejects.map(({ activity }) => activity)
+      ),
+      ...resolutions.statements
+    ]);
+    ended += remote.length;
+    try {
+      await publishDeliveryResolutionJobs(
+        db,
+        env.DELIVERY_QUEUE && env.DELIVERY_DLQ ? env.DELIVERY_QUEUE : void 0,
+        resolutions.rows.map((row) => row.id)
+      );
+    } catch (error) {
+      log34.error("Failed to publish the end of remote community follows", {
+        event: "community.follows.delivery_wakeup_failed",
+        error
+      });
+    }
+    if (rows.length < PAGE_SIZE2) break;
+  }
+  return ended;
+}
+
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/communities/routes.ts
+init_logger2();
+var log35 = logger.child({ component: "communities.routes" });
 var communitiesRouter = new Hono2();
 function isValidCommunityIconUrl(value) {
   const trimmed = value.trim();
@@ -31978,6 +32338,17 @@ communitiesRouter.patch("/:identifier/settings", async (c) => {
   if (priorIconUrl && priorIconUrl !== updates.iconUrl) {
     await reapReplacedMediaUrl(db, priorIconUrl, actor.ap_id, c.env.MEDIA);
   }
+  if (communityRequiresMembership(updates.visibility)) {
+    try {
+      await endRemoteFollowsOfPrivateCommunities(c.env, db, community.apId);
+    } catch (error) {
+      log35.error("Failed to end the remote follows of a private community", {
+        event: "communities.private.end_follows_failed",
+        community: community.apId,
+        error
+      });
+    }
+  }
   return c.json({ success: true });
 });
 var routes_default3 = communitiesRouter;
@@ -32123,7 +32494,7 @@ function registerMembershipInviteRoutes(communitiesRouter2) {
 init_drizzle_orm();
 init_db2();
 init_logger2();
-var log34 = logger.child({ component: "communities.join" });
+var log36 = logger.child({ component: "communities.join" });
 function registerMembershipJoinRoutes(communitiesRouter2) {
   communitiesRouter2.post(
     "/:identifier/join",
@@ -32248,7 +32619,7 @@ function registerMembershipJoinRoutes(communitiesRouter2) {
           if (isUniqueConstraintError(error)) {
             return c.json({ error: "Already a member" }, 409);
           }
-          log34.error("Failed to join with invite", {
+          log36.error("Failed to join with invite", {
             event: "communities.join.invite_failed",
             community: community.apId,
             actor: actor.ap_id,
@@ -32280,7 +32651,7 @@ function registerMembershipJoinRoutes(communitiesRouter2) {
         if (isUniqueConstraintError(error)) {
           return c.json({ error: "Already a member" }, 409);
         }
-        log34.error("Failed to join community", {
+        log36.error("Failed to join community", {
           event: "communities.join.failed",
           community: community.apId,
           actor: actor.ap_id,
@@ -32325,6 +32696,8 @@ function registerMembershipJoinRoutes(communitiesRouter2) {
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/communities/membership-members.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
+init_community_visibility();
 init_blocklist();
 init_ap_ids();
 var MAX_MEMBER_BATCH_SIZE = 100;
@@ -32762,6 +33135,7 @@ function registerMembershipMemberRoutes(communitiesRouter2) {
 init_drizzle_orm();
 init_db2();
 init_ap_ids();
+init_community_visibility();
 init_blocklist();
 function registerMembershipRequestRoutes(communitiesRouter2) {
   communitiesRouter2.get(
@@ -32867,6 +33241,18 @@ function decideJoinRequest(decision) {
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const localAccept = decision === "accept" && isLocal(body.actor_ap_id, c.env.APP_URL);
+    if (decision === "accept" && !localAccept) {
+      const current = await db.select({ visibility: communities.visibility }).from(communities).where(eq(communities.apId, community.apId)).get();
+      if (communityRequiresMembership(current?.visibility)) {
+        return c.json(
+          {
+            error: "A private community cannot have members on other servers",
+            code: "REMOTE_MEMBER_NOT_SUPPORTED"
+          },
+          409
+        );
+      }
+    }
     let statements;
     let preparedResponse = null;
     if (localAccept) {
@@ -32951,6 +33337,7 @@ function decideJoinRequest(decision) {
 init_drizzle_orm();
 init_db2();
 init_ap_ids();
+init_community_visibility();
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/owned-message-revision.ts
 init_hex();
@@ -33012,6 +33399,7 @@ function formatChatMessagePage(messages, authorMap) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/communities/message-page.ts
+init_community_visibility();
 init_feed_exclude();
 var MAX_COMMUNITY_MESSAGES_LIMIT = 100;
 var MAX_COMMUNITY_READ_STATES = 200;
@@ -33529,19 +33917,20 @@ messagesRouter.delete("/:identifier/messages/:messageId", async (c) => {
 var messages_default = messagesRouter;
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/communities.ts
-var communities3 = new Hono2();
-communities3.route("/", routes_default3);
-registerMembershipJoinRoutes(communities3);
-registerMembershipRequestRoutes(communities3);
-registerMembershipInviteRoutes(communities3);
-registerMembershipMemberRoutes(communities3);
-communities3.route("/", messages_default);
-var communities_default = communities3;
+var communities2 = new Hono2();
+communities2.route("/", routes_default3);
+registerMembershipJoinRoutes(communities2);
+registerMembershipRequestRoutes(communities2);
+registerMembershipInviteRoutes(communities2);
+registerMembershipMemberRoutes(communities2);
+communities2.route("/", messages_default);
+var communities_default = communities2;
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/dm/contacts.ts
 init_drizzle_orm();
 init_db2();
 init_ap_ids();
+init_chunk();
 init_blocklist();
 init_unread_counts();
 init_personal_actor_moderation();
@@ -33623,6 +34012,7 @@ async function resolveConversationId(db, baseUrl, actorApId2, otherApId) {
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/dm/conversations-helpers.ts
 init_db2();
 init_ap_ids();
+init_chunk();
 function getOtherParticipant(obj, actorApId2) {
   if (obj.attributedTo === actorApId2) {
     return safeJsonParse(obj.toJson, [])[0] || "";
@@ -34351,7 +34741,7 @@ init_blocklist();
 
 // node_modules/@takosjp/yurucommu-core/src/backend/middleware/body-limit.ts
 init_logger2();
-var log35 = logger.child({ component: "middleware.body_limit" });
+var log37 = logger.child({ component: "middleware.body_limit" });
 var BODY_BEARING_METHODS = /* @__PURE__ */ new Set(["POST", "PUT", "PATCH"]);
 function hasBodyLimit(request) {
   const method = request.method.toUpperCase();
@@ -34422,7 +34812,7 @@ function capRequestBodyStream(request, maxBytes, onLimitExceeded) {
   });
 }
 function bodyLimitResponse(c, decision) {
-  log35.warn("body limit exceeded", {
+  log37.warn("body limit exceeded", {
     event: "body_limit.rejected",
     reason: decision.reason,
     limit: decision.limit,
@@ -35030,7 +35420,7 @@ async function fetchAndFormatMessages(db, actorApId2, otherApId, conversationId,
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/dm/messages.ts
 init_logger2();
 init_blocklist();
-var log36 = logger.child({ component: "dm.messages" });
+var log38 = logger.child({ component: "dm.messages" });
 var dm2 = new Hono2();
 function validateContent(raw2, allowEmpty = false) {
   if (typeof raw2 !== "string") {
@@ -35114,7 +35504,7 @@ function guardedOwnedDm(db, message) {
   );
 }
 async function prepareDmMutationDelivery(db, env, message, kind, content, updated) {
-  const addresses = (value) => {
+  const addresses2 = (value) => {
     const parsed = safeJsonParse(value, []);
     return Array.isArray(parsed) ? [
       ...new Set(
@@ -35124,7 +35514,7 @@ async function prepareDmMutationDelivery(db, env, message, kind, content, update
       )
     ] : [];
   };
-  const to = addresses(message.toJson), cc = addresses(message.ccJson);
+  const to = addresses2(message.toJson), cc = addresses2(message.ccJson);
   const recipients = [];
   for (const id2 of /* @__PURE__ */ new Set([...to, ...cc])) {
     if (!isLocal(id2, env.APP_URL) && isSafeRemoteUrl(id2) && !await isActorBlockedStrict(db, id2))
@@ -35179,7 +35569,7 @@ async function prepareDmMutationDelivery(db, env, message, kind, content, update
           intents
         );
       } catch (error) {
-        log36.error("DM mutation delivery wakeup failed", {
+        log38.error("DM mutation delivery wakeup failed", {
           event: "dm.mutation.delivery_wakeup_failed",
           activityId: id,
           error
@@ -35356,7 +35746,7 @@ dm2.post("/user/:encodedApId/messages", async (c) => {
   } catch (e) {
     const mediaError = mediaReferenceError(e);
     if (mediaError) throw mediaError;
-    log36.error("Failed to insert message", {
+    log38.error("Failed to insert message", {
       event: "dm.message.insert_failed",
       actor: actor.ap_id,
       recipient: otherApId,
@@ -35551,6 +35941,7 @@ init_ap_ids();
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/media-read-access.ts
 init_drizzle_orm();
 init_db2();
+init_community_visibility();
 var DENY_AUTH_REQUIRED = {
   allowed: false,
   reason: "Authentication required",
@@ -35887,7 +36278,7 @@ var maxImageFileSize = 20 * 1024 * 1024;
 var maxVideoFileSize = 40 * 1024 * 1024;
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/media.ts
-var log37 = logger.child({ component: "media" });
+var log39 = logger.child({ component: "media" });
 var media = new Hono2();
 function errorMessage(error) {
   return error instanceof Error ? error.message : "Unknown error";
@@ -36013,7 +36404,7 @@ media.post("/upload", async (c) => {
       expires_at: expiresAt
     });
   } catch (error) {
-    log37.error("Media upload failed", {
+    log39.error("Media upload failed", {
       event: "media.upload.failed",
       reason: errorMessage(error),
       error
@@ -36072,7 +36463,7 @@ async function serveMediaByR2Key(c, r2Key) {
       ...etag ? { ETag: etag } : {}
     });
   } catch (error) {
-    log37.error("Media fetch failed", {
+    log39.error("Media fetch failed", {
       event: "media.fetch.failed",
       reason: errorMessage(error),
       error
@@ -36422,22 +36813,22 @@ async function undoInteraction(db, kind, countField, directObjectId, activityId,
 var MAX_INBOUND_ADDRESS_ENTRIES = 64;
 var MAX_INBOUND_ADDRESS_LENGTH = 2048;
 var ADDRESS_FIELDS = ["to", "cc", "bto", "bcc", "audience"];
-var PUBLIC_COLLECTION2 = /* @__PURE__ */ new Set([
+var PUBLIC_COLLECTION3 = /* @__PURE__ */ new Set([
   "https://www.w3.org/ns/activitystreams#Public",
   "as:Public",
   "Public"
 ]);
-function addressesPublic(addresses) {
-  return addresses.some((address) => PUBLIC_COLLECTION2.has(address));
+function addressesPublic(addresses2) {
+  return addresses2.some((address) => PUBLIC_COLLECTION3.has(address));
 }
-function specificInboundRecipients(addresses) {
-  return [...new Set(addresses)].filter(
-    (address) => !PUBLIC_COLLECTION2.has(address) && !address.endsWith("/followers")
+function specificInboundRecipients(addresses2) {
+  return [...new Set(addresses2)].filter(
+    (address) => !PUBLIC_COLLECTION3.has(address) && !address.endsWith("/followers")
   );
 }
 function collectBoundedInboundAddresses(sources) {
   const seenByField = /* @__PURE__ */ new Map();
-  const addresses = /* @__PURE__ */ new Set();
+  const addresses2 = /* @__PURE__ */ new Set();
   let entryCount = 0;
   for (const source of sources) {
     for (const field of ADDRESS_FIELDS) {
@@ -36454,7 +36845,7 @@ function collectBoundedInboundAddresses(sources) {
           return {
             ok: false,
             reason: "too_long",
-            addresses: [...addresses]
+            addresses: [...addresses2]
           };
         }
         if (seen.has(candidate)) continue;
@@ -36462,16 +36853,16 @@ function collectBoundedInboundAddresses(sources) {
           return {
             ok: false,
             reason: "too_many",
-            addresses: [...addresses]
+            addresses: [...addresses2]
           };
         }
         seen.add(candidate);
-        addresses.add(candidate);
+        addresses2.add(candidate);
         entryCount += 1;
       }
     }
   }
-  return { ok: true, addresses: [...addresses] };
+  return { ok: true, addresses: [...addresses2] };
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/activitypub/inbox-addressing.ts
@@ -36500,11 +36891,11 @@ function collectAddresses(activity) {
     object ? [activity, object] : [activity]
   );
 }
-function addressesFollowersCollection(addresses) {
-  return addresses.some((a) => a.endsWith("/followers"));
+function addressesFollowersCollection(addresses2) {
+  return addresses2.some((a) => a.endsWith("/followers"));
 }
-async function resolveAddressedLocalActors(db, addresses, baseUrl) {
-  const localIris = addresses.filter(
+async function resolveAddressedLocalActors(db, addresses2, baseUrl) {
+  const localIris = addresses2.filter(
     (a) => isLocal(a, baseUrl) && !addressesPublic([a])
   );
   if (localIris.length === 0) return [];
@@ -36541,11 +36932,11 @@ async function resolveAddressedRecipients(db, activity, senderApId, baseUrl, fol
       invalidReason: collected.reason
     };
   }
-  const addresses = collected.addresses;
-  const addressed = await resolveAddressedLocalActors(db, addresses, baseUrl);
-  const wantsAudience = addressesPublic([...addresses]) || addressesFollowersCollection(addresses);
+  const addresses2 = collected.addresses;
+  const addressed = await resolveAddressedLocalActors(db, addresses2, baseUrl);
+  const wantsAudience = addressesPublic([...addresses2]) || addressesFollowersCollection(addresses2);
   if (!wantsAudience) {
-    return { cls: "addressed", recipients: addressed, addresses };
+    return { cls: "addressed", recipients: addressed, addresses: addresses2 };
   }
   const followers = await resolveLocalFollowers(
     db,
@@ -36555,7 +36946,7 @@ async function resolveAddressedRecipients(db, activity, senderApId, baseUrl, fol
   );
   const byApId = /* @__PURE__ */ new Map();
   for (const row of [...addressed, ...followers]) byApId.set(row.apId, row);
-  return { cls: "audience", recipients: [...byApId.values()], addresses };
+  return { cls: "audience", recipients: [...byApId.values()], addresses: addresses2 };
 }
 async function resolveLocalActorFromObject(database, activity, baseUrl) {
   const objectId = getActivityObjectId(activity);
@@ -36638,7 +37029,7 @@ init_activitypub_validators();
 init_activitypub_actor_cache();
 init_base64();
 init_activitypub_actor_identity();
-var log38 = logger.child({ component: "activitypub.inbox" });
+var log40 = logger.child({ component: "activitypub.inbox" });
 var MAX_SIGNATURE_AGE_MS = 5 * 60 * 1e3;
 var MAX_FUTURE_SKEW_MS = 30 * 1e3;
 function withinSignatureWindow(requestDate) {
@@ -36721,7 +37112,7 @@ function parseSignatureHeader(signatureHeader) {
 var ACCEPTED_RSA_SHA256_ALGS = /* @__PURE__ */ new Set(["rsa-sha256", "hs2019"]);
 async function fetchActorPublicKey(keyId, db) {
   if (!isSafeRemoteUrl(keyId)) {
-    log38.warn("Blocked unsafe keyId URL", {
+    log40.warn("Blocked unsafe keyId URL", {
       event: "ap.signature.unsafe_key_id",
       keyId
     });
@@ -36729,7 +37120,7 @@ async function fetchActorPublicKey(keyId, db) {
   }
   const actorUrl = keyId.includes("#") ? keyId.split("#")[0] : keyId;
   if (!isSqlCompatibleActivityPubActorId(actorUrl)) {
-    log38.warn("Rejected non-canonical actor URL in keyId", {
+    log40.warn("Rejected non-canonical actor URL in keyId", {
       event: "ap.signature.non_canonical_actor_url",
       keyId,
       actorUrl
@@ -36767,7 +37158,7 @@ async function fetchActorPublicKey(keyId, db) {
         timeout: 15e3
       });
       if (!res.ok) {
-        log38.warn("Failed to fetch actor for signature key", {
+        log40.warn("Failed to fetch actor for signature key", {
           event: "ap.signature.actor_fetch_failed",
           keyId,
           actorUrl,
@@ -36778,7 +37169,7 @@ async function fetchActorPublicKey(keyId, db) {
       const rawActor = await res.json();
       const actorData = tryParseRemoteActor(rawActor);
       if (!actorData) {
-        log38.warn("Invalid actor document for signature key", {
+        log40.warn("Invalid actor document for signature key", {
           event: "ap.signature.actor_invalid",
           keyId,
           actorUrl
@@ -36786,7 +37177,7 @@ async function fetchActorPublicKey(keyId, db) {
         return null;
       }
       if (!actorData.publicKey?.publicKeyPem) {
-        log38.warn("Actor has no public key", {
+        log40.warn("Actor has no public key", {
           event: "ap.actor.no_public_key",
           keyId,
           actorUrl,
@@ -36803,7 +37194,7 @@ async function fetchActorPublicKey(keyId, db) {
         const keyIdChanged = result.publicKeyId !== previousKeyId;
         const pemChanged = cached.publicKeyPem !== result.publicKeyPem;
         if (keyIdChanged || pemChanged) {
-          log38.warn("Detected actor public-key rotation", {
+          log40.warn("Detected actor public-key rotation", {
             event: "ap.actor.key_rotation",
             actorUrl,
             previousKeyId,
@@ -36813,7 +37204,7 @@ async function fetchActorPublicKey(keyId, db) {
         }
       }
       if (actorData.id !== actorUrl) {
-        log38.warn("Actor ID mismatch during signature key fetch", {
+        log40.warn("Actor ID mismatch during signature key fetch", {
           event: "ap.signature.actor_id_mismatch",
           keyId,
           actorUrl,
@@ -36828,7 +37219,7 @@ async function fetchActorPublicKey(keyId, db) {
       }
       return result.publicKeyPem;
     } catch (e) {
-      log38.error("Error fetching actor for signature key", {
+      log40.error("Error fetching actor for signature key", {
         event: "ap.signature.actor_fetch_error",
         keyId,
         actorUrl,
@@ -36942,7 +37333,7 @@ async function verifyGetHttpSignature(request, db) {
       signingActor: canonicalSigningActor
     };
   } catch (e) {
-    log38.error("GET signature verification error", {
+    log40.error("GET signature verification error", {
       event: "ap.signature.get_verification_error",
       keyId: parsed.keyId,
       error: e
@@ -37062,7 +37453,7 @@ async function verifyHttpSignature(request, db, body) {
     }
     return { valid: true, keyId: parsed.keyId };
   } catch (e) {
-    log38.error("Signature verification error", {
+    log40.error("Signature verification error", {
       event: "ap.signature.verification_error",
       keyId: parsed.keyId,
       error: e
@@ -37299,6 +37690,7 @@ function inboundNoteParentAdmissionSql(admission, parentId, actor) {
 init_drizzle_orm();
 init_db2();
 init_activitypub_actor_identity_sql();
+init_community_visibility();
 function inboundCommunityAdmissionsSql(admissions, actorApId2) {
   if (admissions.length === 0) return sql`1`;
   const bannedActors = activityPubActorIdentityMatchesSql(
@@ -37348,7 +37740,8 @@ async function canActorPostToInboundCommunity(db, actorApId2, community, onAllow
     })
   ]);
   if (banned) return false;
-  const isMember = memberFollow?.status === "accepted" || Boolean(memberRow);
+  const acceptedFollowerApId = memberFollow?.status === "accepted" && !communityRequiresMembership(community.visibility) ? memberFollow.followerApId : null;
+  const isMember = acceptedFollowerApId !== null || Boolean(memberRow);
   const role = memberRow?.role;
   const isManager = role === "owner" || role === "moderator";
   const policy = community.postPolicy || "members";
@@ -37363,7 +37756,7 @@ async function canActorPostToInboundCommunity(db, actorApId2, community, onAllow
     visibility: community.visibility,
     postPolicy: community.postPolicy,
     actorApId: actorApId2,
-    acceptedFollowerApId: memberFollow?.status === "accepted" ? memberFollow.followerApId : null,
+    acceptedFollowerApId,
     memberActorApId: memberRow ? actorApId2 : null,
     memberRole: role ?? null,
     membershipRequired: communityRequiresMembership(community.visibility) || policy !== "anyone",
@@ -37372,8 +37765,8 @@ async function canActorPostToInboundCommunity(db, actorApId2, community, onAllow
   return true;
 }
 async function resolveInboundCommunityScope(db, actorApId2, audience, onAllowed) {
-  const addresses = [...new Set(audience)].filter(Boolean).slice(0, 64);
-  if (addresses.length === 0) {
+  const addresses2 = [...new Set(audience)].filter(Boolean).slice(0, 64);
+  if (addresses2.length === 0) {
     return { allowed: true, communityApId: null };
   }
   const columns = {
@@ -37384,13 +37777,13 @@ async function resolveInboundCommunityScope(db, actorApId2, audience, onAllowed)
   const [byApId, byFollowersUrl] = await Promise.all([
     db.select(columns).from(communities).where(
       and(
-        inArray(communities.apId, addresses),
+        inArray(communities.apId, addresses2),
         isNull(communities.deletedAt)
       )
     ),
     db.select(columns).from(communities).where(
       and(
-        inArray(communities.followersUrl, addresses),
+        inArray(communities.followersUrl, addresses2),
         isNull(communities.deletedAt)
       )
     )
@@ -38008,10 +38401,10 @@ init_resolution_outbox();
 init_activitypub_actor_identity();
 init_blocklist();
 init_logger2();
-var log39 = logger.child({ component: "activitypub.inbox.follow" });
+var log41 = logger.child({ component: "activitypub.inbox.follow" });
 function authorizesFollowUndo(follow2, actor, recipientApId, activityId) {
   if (!isSameActivityPubActor(follow2.followerApId, actor)) {
-    log39.warn("Undo(Follow) actor mismatch", {
+    log41.warn("Undo(Follow) actor mismatch", {
       event: "ap.undo.follow.actor_mismatch",
       actor,
       followOwner: follow2.followerApId,
@@ -38020,7 +38413,7 @@ function authorizesFollowUndo(follow2, actor, recipientApId, activityId) {
     return false;
   }
   if (follow2.followingApId !== recipientApId) {
-    log39.warn("Undo(Follow) recipient mismatch", {
+    log41.warn("Undo(Follow) recipient mismatch", {
       event: "ap.undo.follow.recipient_mismatch",
       actor,
       recipient: recipientApId,
@@ -38168,7 +38561,7 @@ async function handleUndo(dependencies, activity, recipient, actor, baseUrl) {
   }
   if (typeIncludes(objectType, "Follow")) {
     if (!recipient) {
-      log39.warn("Undo(Follow) without a resolved local target", {
+      log41.warn("Undo(Follow) without a resolved local target", {
         event: "ap.undo.follow.no_recipient",
         actor,
         activityId: activity.id
@@ -38198,7 +38591,7 @@ async function resolveUndoByActivityId(db, objectId, actor, recipient, baseUrl) 
   }).from(activities).where(eq(activities.apId, resolvedActivityId)).get();
   if (!originalActivity) return false;
   if (originalActivity.actorApId && !isSameActivityPubActor(originalActivity.actorApId, actor)) {
-    log39.warn("Undo actor mismatch", {
+    log41.warn("Undo actor mismatch", {
       event: "ap.undo.actor_mismatch",
       actor,
       originalActor: originalActivity.actorApId,
@@ -38208,7 +38601,7 @@ async function resolveUndoByActivityId(db, objectId, actor, recipient, baseUrl) 
   }
   if (originalActivity.type === "Follow") {
     if (!recipient) {
-      log39.warn("Undo(Follow) by activity id without a resolved local target", {
+      log41.warn("Undo(Follow) by activity id without a resolved local target", {
         event: "ap.undo.follow.no_recipient",
         actor,
         activityId: objectId
@@ -38264,7 +38657,7 @@ async function undoLike(db, objectId, activityObject, actor) {
     actor
   );
   if (handled) return;
-  log39.warn("Undo(Like) names no resolvable like edge; ignoring", {
+  log41.warn("Undo(Like) names no resolvable like edge; ignoring", {
     event: "ap.undo.like.unresolved",
     actor,
     activityId: objectId,
@@ -38289,6 +38682,7 @@ init_d1_write();
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/activitypub/handlers/inbound-note-create-notifications.ts
 init_ap_ids();
+init_chunk();
 function planInboundNoteCreateNotifications(committed, delivery) {
   const { activity, actor, recipient, baseUrl } = delivery;
   const { projection } = committed;
@@ -38575,15 +38969,15 @@ function appendAddresses(target, value) {
 }
 var STORY_ADDRESS_FIELDS = ["to", "cc", "bto", "bcc", "audience"];
 function storyAddressedCollections(activity, object) {
-  const addresses = /* @__PURE__ */ new Set();
+  const addresses2 = /* @__PURE__ */ new Set();
   for (const source of [activity, object]) {
     for (const field of STORY_ADDRESS_FIELDS) {
-      if (appendAddresses(addresses, source[field])) {
-        return { addresses: [...addresses], overflow: true };
+      if (appendAddresses(addresses2, source[field])) {
+        return { addresses: [...addresses2], overflow: true };
       }
     }
   }
-  return { addresses: [...addresses], overflow: false };
+  return { addresses: [...addresses2], overflow: false };
 }
 function declaresStoryAddressing(activity, object) {
   return [activity, object].some(
@@ -38637,7 +39031,7 @@ function retainedRemoteActorAliasesSql(column, actorId) {
 function retainedRemoteActorWhere(column, actorId) {
   return sql`${column} IN (${retainedRemoteActorAliasesSql(column, actorId)})`;
 }
-async function handleRemoteActorDelete(db, actorId, deleteActivityApId, log55) {
+async function handleRemoteActorDelete(db, actorId, deleteActivityApId, log57) {
   const canonicalActorId = normalizeActivityPubActorId(actorId) ?? actorId;
   const remoteObjectIds = () => db.select({ id: objects.apId }).from(objects).where(retainedRemoteActorWhere(objects.attributedTo, actorId));
   await runBatch(db, [
@@ -38791,7 +39185,7 @@ async function handleRemoteActorDelete(db, actorId, deleteActivityApId, log55) {
       retainedRemoteActorWhere(remoteActorFetchFailures.actorApId, actorId)
     )
   ]);
-  log55.info("Processed inbound Delete(actor)", {
+  log57.info("Processed inbound Delete(actor)", {
     event: "ap.delete.actor",
     actor: actorId
   });
@@ -38803,7 +39197,7 @@ init_ap_signing();
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/activitypub/handlers/inbound-actor-cache-refresh.ts
 init_activitypub_actor_cache();
-async function refreshActorCache(db, actorApIdValue, log55) {
+async function refreshActorCache(db, actorApIdValue, log57) {
   const result = await fetchAndUpsertActorCache(db, actorApIdValue, {
     timeout: 15e3,
     mode: "upsert",
@@ -38811,7 +39205,7 @@ async function refreshActorCache(db, actorApIdValue, log55) {
     signer: await getInstanceFetchSignerByDb(db) ?? void 0
   });
   if (!result.ok && result.reason === "fetch_failed") {
-    log55.warn("Failed to refresh remote actor cache", {
+    log57.warn("Failed to refresh remote actor cache", {
       event: "ap.actor.cache_refresh_failed",
       actor: actorApIdValue
     });
@@ -38834,12 +39228,12 @@ function isActorTypeUpdate(type) {
   if (!type) return false;
   return Array.isArray(type) ? type.some((t) => ACTOR_OBJECT_TYPES.has(t)) : ACTOR_OBJECT_TYPES.has(type);
 }
-function beginInboundActorUpdate(db, type, objectId, actor, log55) {
+function beginInboundActorUpdate(db, type, objectId, actor, log57) {
   if (!(isActorTypeUpdate(type) || isSameActivityPubActor(objectId, actor))) {
     return "content";
   }
   if (!isSameActivityPubActor(objectId, actor)) {
-    log55.warn("Update(actor) rejected: object id does not match actor", {
+    log57.warn("Update(actor) rejected: object id does not match actor", {
       event: "ap.update.actor_self_mismatch",
       actor,
       objectId
@@ -38850,11 +39244,11 @@ function beginInboundActorUpdate(db, type, objectId, actor, log55) {
     cached: db.select({ lastFetchedAt: actorCache.lastFetchedAt }).from(actorCache).where(eq(actorCache.apId, actor)).get()
   };
 }
-function isActorUpdateRefetchOnCooldown(cached, actor, log55) {
+function isActorUpdateRefetchOnCooldown(cached, actor, log57) {
   if (cached?.lastFetchedAt) {
     const age = Date.now() - new Date(cached.lastFetchedAt).getTime();
     if (Number.isFinite(age) && age >= 0 && age < ACTOR_UPDATE_REFETCH_COOLDOWN_MS) {
-      log55.debug("Update(actor) re-fetch skipped: within cooldown", {
+      log57.debug("Update(actor) re-fetch skipped: within cooldown", {
         event: "ap.update.actor_refetch_cooldown",
         actor,
         ageMs: age
@@ -38868,7 +39262,7 @@ function isActorUpdateRefetchOnCooldown(cached, actor, log55) {
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/activitypub/handlers/inbox-content-handlers.ts
 init_logger2();
 init_personal_actor_moderation();
-var log40 = logger.child({ component: "activitypub.inbox.content" });
+var log42 = logger.child({ component: "activitypub.inbox.content" });
 var InboundNoteIdentityConflict = class extends Error {
 };
 var InboundDeleteSourceChanged = class extends Error {
@@ -38917,8 +39311,8 @@ function isStoryType(type) {
 async function ownerSuppressesInboundActor(db, actorApId2) {
   return anyOwnerSuppressesInboundActor(db, actorApId2);
 }
-function addressesFollowers(addresses) {
-  return addresses.some((a) => a.endsWith("/followers"));
+function addressesFollowers(addresses2) {
+  return addresses2.some((a) => a.endsWith("/followers"));
 }
 function declaresAddressing(source) {
   return source.to !== void 0 || source.cc !== void 0 || source.bto !== void 0 || source.bcc !== void 0;
@@ -38990,7 +39384,7 @@ async function handleCreate(dependencies, activity, recipient, actor, baseUrl) {
     }
     if (!(error instanceof InboundNoteIdentityConflict) && !(error instanceof InboundObjectDeletionConflict))
       throw error;
-    log40.warn(
+    log42.warn(
       "Create rejected: retained identity or deletion conflicts with signer",
       {
         event: "ap.create.note_identity_conflict"
@@ -39117,7 +39511,7 @@ async function handleCreateStory({ getDb: getDb2 }, activity, actor, baseUrl) {
   if (!object) return;
   const identity = validateInboundObjectIdentity(object.id, actor, baseUrl);
   if (!identity.ok) {
-    log40.warn("Create(Story) rejected: invalid remote object identity", {
+    log42.warn("Create(Story) rejected: invalid remote object identity", {
       event: "ap.story.object_identity_invalid",
       actor,
       objectId: object.id,
@@ -39144,7 +39538,7 @@ async function handleCreateStory({ getDb: getDb2 }, activity, actor, baseUrl) {
     )
   ).get();
   if ((liveStories?.n ?? 0) >= MAX_INBOUND_STORIES_PER_ACTOR) {
-    log40.warn("Create(Story) rejected: author live-story cap reached", {
+    log42.warn("Create(Story) rejected: author live-story cap reached", {
       event: "ap.story.author_cap",
       actor
     });
@@ -39152,7 +39546,7 @@ async function handleCreateStory({ getDb: getDb2 }, activity, actor, baseUrl) {
   }
   const storyProjection = buildInboundStoryCreateProjection(object);
   if (!storyProjection) {
-    log40.warn("Create(Story) rejected: invalid story projection", {
+    log42.warn("Create(Story) rejected: invalid story projection", {
       event: "ap.story.invalid_projection",
       actor,
       objectId
@@ -39167,7 +39561,7 @@ async function handleCreateStory({ getDb: getDb2 }, activity, actor, baseUrl) {
     now
   );
   if (!endTime) {
-    log40.debug("Create(Story) dropped: already expired", {
+    log42.debug("Create(Story) dropped: already expired", {
       event: "ap.story.expired_at_ingress",
       actor,
       objectId
@@ -39176,7 +39570,7 @@ async function handleCreateStory({ getDb: getDb2 }, activity, actor, baseUrl) {
   }
   const storyAddressing = storyAddressedCollections(activity, object);
   if (storyAddressing.overflow) {
-    log40.warn("Create(Story) rejected: too many addressing entries", {
+    log42.warn("Create(Story) rejected: too many addressing entries", {
       event: "ap.story.addressing_overflow",
       actor,
       objectId
@@ -39335,7 +39729,7 @@ async function handleDelete({ getDb: getDb2, getBaseUrl, getMedia }, activity) {
   if (!objectId) return;
   const actorId = typeof activity.actor === "string" ? activity.actor : null;
   if (!actorId) {
-    log40.warn("Delete activity missing actor", {
+    log42.warn("Delete activity missing actor", {
       event: "ap.delete.missing_actor",
       objectId
     });
@@ -39379,12 +39773,12 @@ async function handleDelete({ getDb: getDb2, getBaseUrl, getMedia }, activity) {
   if (!delObj) {
     if (isSameActivityPubActor(objectId, actorId)) {
       const deleteActivityApId = activity.id ?? actorId;
-      await handleRemoteActorDelete(getDb2(), actorId, deleteActivityApId, log40);
+      await handleRemoteActorDelete(getDb2(), actorId, deleteActivityApId, log42);
     }
     return;
   }
   if (!isSameActivityPubActor(delObj.attributedTo, actorId)) {
-    log40.warn("Delete rejected: actor does not own object", {
+    log42.warn("Delete rejected: actor does not own object", {
       event: "ap.delete.actor_ownership_mismatch",
       actor: actorId,
       objectId,
@@ -39423,20 +39817,20 @@ async function handleUpdate({ getDb: getDb2, getBaseUrl }, activity, actor) {
     object.type,
     objectId,
     actor,
-    log40
+    log42
   );
   if (actorUpdate === "mismatch") return;
   if (actorUpdate !== "content") {
     const cached = await actorUpdate.cached;
-    if (isActorUpdateRefetchOnCooldown(cached, actor, log40)) return;
-    await refreshActorCache(db, actor, log40);
+    if (isActorUpdateRefetchOnCooldown(cached, actor, log42)) return;
+    await refreshActorCache(db, actor, log42);
     return;
   }
   const existing = await db.select().from(objects).where(eq(objects.apId, objectId)).get();
   if (existing && !isSameActivityPubActor(existing.attributedTo, actor)) return;
   if (existing?.type === "Story" || isStoryType(object.type)) {
     if (!existing || existing.type !== "Story" || !isStoryType(object.type)) {
-      log40.warn("Update rejected: object type does not match stored Story", {
+      log42.warn("Update rejected: object type does not match stored Story", {
         event: "ap.update.story_type_mismatch",
         actor,
         objectId
@@ -39452,7 +39846,7 @@ async function handleUpdate({ getDb: getDb2, getBaseUrl }, activity, actor) {
       now
     );
     if (!endTime) {
-      log40.debug("Update(Story) dropped: invalid or expired lifetime", {
+      log42.debug("Update(Story) dropped: invalid or expired lifetime", {
         event: "ap.update.story_expired",
         actor,
         objectId
@@ -39463,7 +39857,7 @@ async function handleUpdate({ getDb: getDb2, getBaseUrl }, activity, actor) {
     if (hasAddressingUpdate || existing.communityApId !== null) {
       const storyAddressing = storyAddressedCollections(activity, object);
       if (storyAddressing.overflow) {
-        log40.warn("Update(Story) rejected: too many addressing entries", {
+        log42.warn("Update(Story) rejected: too many addressing entries", {
           event: "ap.update.story_addressing_overflow",
           actor,
           objectId
@@ -39477,7 +39871,7 @@ async function handleUpdate({ getDb: getDb2, getBaseUrl }, activity, actor) {
         scopeAddresses
       );
       if (!communityScope.allowed || communityScope.communityApId !== existing.communityApId) {
-        log40.warn("Update(Story) rejected: scope is unauthorized or changed", {
+        log42.warn("Update(Story) rejected: scope is unauthorized or changed", {
           event: "ap.update.story_scope_mismatch",
           actor,
           objectId,
@@ -39491,7 +39885,7 @@ async function handleUpdate({ getDb: getDb2, getBaseUrl }, activity, actor) {
       existing.attachmentsJson
     );
     if (!projection) {
-      log40.warn("Update(Story) rejected: invalid story projection", {
+      log42.warn("Update(Story) rejected: invalid story projection", {
         event: "ap.update.story_invalid_projection",
         actor,
         objectId
@@ -39558,7 +39952,7 @@ init_activitypub_actor_identity();
 init_ap_ids();
 init_blocklist();
 init_logger2();
-var log41 = logger.child({ component: "activitypub.inbox.content" });
+var log43 = logger.child({ component: "activitypub.inbox.content" });
 async function handleMove(c, activity, actor) {
   const db = c.get("db");
   const claimedOldActorApId = getActivityObjectId(activity);
@@ -39572,7 +39966,7 @@ async function handleMove(c, activity, actor) {
   const oldActorApId = actor;
   const baseUrl = c.env.APP_URL;
   if (!isSafeRemoteUrl(newActorApId) || isLocal(canonicalNewActorApId, baseUrl) || await isActorBlockedStrict(db, canonicalNewActorApId) || await isRemoteActorTombstoned(db, canonicalNewActorApId)) {
-    log41.warn("Rejected Move target", {
+    log43.warn("Rejected Move target", {
       event: "ap.move.rejected_target",
       newActor: newActorApId,
       oldActor: oldActorApId
@@ -39598,14 +39992,14 @@ async function handleMove(c, activity, actor) {
     oldActorApId,
     await getInstanceFetchSignerByDb(db) ?? void 0
   )) {
-    log41.warn("Blocked Move without alsoKnownAs back-reference", {
+    log43.warn("Blocked Move without alsoKnownAs back-reference", {
       event: "ap.move.unverified_alias",
       newActor: newActorApId,
       oldActor: oldActorApId
     });
     return;
   }
-  await refreshActorCache(db, newActorApId, log41);
+  await refreshActorCache(db, newActorApId, log43);
   if (await isActorBlockedStrict(db, canonicalNewActorApId) || await isRemoteActorTombstoned(db, canonicalNewActorApId)) {
     return;
   }
@@ -39637,7 +40031,7 @@ init_db2();
 init_logger2();
 init_activitypub_actor_identity();
 init_activitypub_validators();
-var log42 = logger.child({ component: "activitypub.inbox.interaction" });
+var log44 = logger.child({ component: "activitypub.inbox.interaction" });
 async function runBatch5(db, statements) {
   await db.batch(statements);
 }
@@ -39721,7 +40115,7 @@ async function handleAnnounce(dependencies, activity, actor, baseUrl) {
         baseUrl
       );
       if (!persisted) {
-        log42.debug("Announce target fetch skipped or failed", {
+        log44.debug("Announce target fetch skipped or failed", {
           event: "ap.announce.object_fetch_failed",
           actor,
           objectId
@@ -39791,7 +40185,7 @@ async function handleFlag(dependencies, activity, actor) {
   try {
     const db = dependencies.getDb();
     if (reportedIds.length === 0) {
-      log42.info("Dropped inbound Flag with no reportable target", {
+      log44.info("Dropped inbound Flag with no reportable target", {
         event: "ap.flag.no_target",
         actor
       });
@@ -39821,7 +40215,7 @@ async function handleFlag(dependencies, activity, actor) {
     ]);
     const reportTarget = reportedIds.find((id) => actionableObjects.has(id)) ?? reportedIds.find((id) => actionableEntities.has(id));
     if (!reportTarget) {
-      log42.info("Dropped inbound Flag outside local moderation authority", {
+      log44.info("Dropped inbound Flag outside local moderation authority", {
         event: "ap.flag.unowned_target",
         actor
       });
@@ -39838,7 +40232,7 @@ async function handleFlag(dependencies, activity, actor) {
       instance
     }).onConflictDoNothing();
   } catch (err) {
-    log42.warn("Failed to persist Flag report", {
+    log44.warn("Failed to persist Flag report", {
       event: "ap.flag.persist_failed",
       actor,
       object: objectId,
@@ -39847,7 +40241,7 @@ async function handleFlag(dependencies, activity, actor) {
     });
     throw err;
   }
-  log42.warn("Flag received", {
+  log44.warn("Flag received", {
     event: "ap.flag.received",
     actor,
     object: objectId,
@@ -39891,7 +40285,7 @@ async function claimActivityForDispatch(c, {
   actor,
   activityObjectId,
   rawActivityJson
-}, log55) {
+}, log57) {
   const db = c.get("db");
   await db.insert(activities).values({
     apId: activityId,
@@ -39908,7 +40302,7 @@ async function claimActivityForDispatch(c, {
     columns: { processed: true }
   });
   if (!existing || existing.processed !== PROCESSED_UNPROCESSED) {
-    log55.info("Duplicate activity skipped", {
+    log57.info("Duplicate activity skipped", {
       event: "ap.activity.duplicate_skipped",
       activityId,
       activityType,
@@ -39980,7 +40374,7 @@ async function releaseActivityDispatch(c, claim) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/activitypub/inbox.ts
-var log43 = logger.child({ component: "activitypub.inbox" });
+var log45 = logger.child({ component: "activitypub.inbox" });
 var MAX_PAYLOAD_BYTES = 512 * 1024;
 var TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
 async function readRequestBodyWithLimit(request, maxBytes) {
@@ -40036,7 +40430,7 @@ async function verifyAndParseInbox(c, baseUrl) {
     body
   );
   if (!signatureResult.valid) {
-    log43.warn("Signature verification failed", {
+    log45.warn("Signature verification failed", {
       event: "ap.signature.verification_failed",
       reason: signatureResult.error
     });
@@ -40048,7 +40442,7 @@ async function verifyAndParseInbox(c, baseUrl) {
     activity = parseActivity(parsed);
   } catch (e) {
     if (e instanceof ActivityPubContractError) {
-      log43.warn("Rejected activity (contract error)", {
+      log45.warn("Rejected activity (contract error)", {
         event: "ap.activity.contract_rejected",
         reason: e.message
       });
@@ -40063,7 +40457,7 @@ async function verifyAndParseInbox(c, baseUrl) {
   }
   const signingActor = signingActorFromKeyId(signatureResult.keyId);
   if (isActorMismatch(signingActor, claimedActor)) {
-    log43.warn("Actor mismatch between activity and signing key", {
+    log45.warn("Actor mismatch between activity and signing key", {
       event: "ap.signature.actor_mismatch",
       actor: claimedActor,
       signingActor,
@@ -40092,7 +40486,7 @@ async function verifyAndParseInbox(c, baseUrl) {
     return c.body(null, 202);
   }
   if (await isRemoteActorTombstoned(c.get("db"), actor)) {
-    log43.info("Discarding activity from tombstoned actor", {
+    log45.info("Discarding activity from tombstoned actor", {
       event: "ap.actor_tombstone.discard",
       actor,
       activityType
@@ -40112,7 +40506,7 @@ async function verifyAndParseInbox(c, baseUrl) {
 async function isActivityBlocked(c, actor, activityType) {
   const db = c.get("db");
   if (await isActorBlockedStrict(db, actor)) {
-    log43.info("Discarding activity from blocked actor or domain", {
+    log45.info("Discarding activity from blocked actor or domain", {
       event: "ap.blocklist.actor_discard",
       actor,
       activityType
@@ -40135,7 +40529,7 @@ async function cacheRemoteActor(c, actorApIdUrl, baseUrl) {
   });
   if (cached) return;
   if (!isSafeRemoteUrl(actorApIdUrl)) {
-    log43.warn("Blocked unsafe actor fetch", {
+    log45.warn("Blocked unsafe actor fetch", {
       event: "ap.actor.unsafe_fetch_blocked",
       actor: actorApIdUrl
     });
@@ -40151,25 +40545,25 @@ async function cacheRemoteActor(c, actorApIdUrl, baseUrl) {
   if (result.ok) return;
   switch (result.reason) {
     case "invalid_document":
-      log43.warn("Skipping actor cache: invalid actor document", {
+      log45.warn("Skipping actor cache: invalid actor document", {
         event: "ap.actor.cache_invalid_document",
         actor: actorApIdUrl
       });
       break;
     case "id_mismatch":
-      log43.warn("Actor ID mismatch during cache", {
+      log45.warn("Actor ID mismatch during cache", {
         event: "ap.actor.cache_id_mismatch",
         actor: actorApIdUrl
       });
       break;
     case "missing_public_key":
-      log43.warn("Skipping actor cache: missing public key", {
+      log45.warn("Skipping actor cache: missing public key", {
         event: "ap.actor.cache_missing_public_key",
         actor: actorApIdUrl
       });
       break;
     case "fetch_failed":
-      log43.error("Failed to cache remote actor", {
+      log45.error("Failed to cache remote actor", {
         event: "ap.actor.cache_failed",
         actor: actorApIdUrl
       });
@@ -40282,7 +40676,7 @@ async function dispatchUserActivity(c, activityType, activity, { recipient, acto
         await dispatch;
         return;
       }
-      log43.warn("Unhandled activity type", {
+      log45.warn("Unhandled activity type", {
         event: "ap.activity.unhandled_type",
         activityType,
         actor
@@ -40312,7 +40706,7 @@ async function dispatchInstanceActivity(c, activityType, activity, actor, baseUr
     await dispatch;
     return;
   }
-  log43.error("Instance dispatch reached a non-instance activity type", {
+  log45.error("Instance dispatch reached a non-instance activity type", {
     event: "ap.activity.instance_dispatch_misroute",
     activityType,
     actor
@@ -40343,7 +40737,7 @@ async function applyInboxDomainRateLimit(c, actor) {
     ).toString()
   );
   if (limited) {
-    log43.warn("Per-domain inbox throttle exceeded", {
+    log45.warn("Per-domain inbox throttle exceeded", {
       event: "ap.inbox.domain_rate_limited",
       domain,
       retryAfter
@@ -40364,7 +40758,7 @@ async function dispatchInboxActivity(c, baseUrl, dispatch, logFailure) {
   if (result instanceof Response) return result;
   const throttled = await applyInboxDomainRateLimit(c, result.actor);
   if (throttled) return throttled;
-  const claim = await claimActivityForDispatch(c, result, log43);
+  const claim = await claimActivityForDispatch(c, result, log45);
   if (claim instanceof Response) return claim;
   try {
     const outcome = await dispatch(result);
@@ -40419,7 +40813,7 @@ ap.post("/ap/actor/inbox", async (c) => {
       }
     },
     ({ activityType, actor }, error) => {
-      log43.error("Actor-inbox dispatch failed", {
+      log45.error("Actor-inbox dispatch failed", {
         event: "ap.actor_inbox.dispatch_error",
         activityType,
         actor,
@@ -40459,7 +40853,7 @@ ap.post("/ap/groups/:name/inbox", async (c) => {
       }
     },
     ({ activityType, actor }, error) => {
-      log43.error("Community-inbox dispatch failed", {
+      log45.error("Community-inbox dispatch failed", {
         event: "ap.community_inbox.dispatch_error",
         activityType,
         actor,
@@ -40491,7 +40885,7 @@ ap.post("/ap/users/:username/inbox", async (c) => {
       });
     },
     ({ activityType, actor }, error) => {
-      log43.error("User-inbox dispatch failed", {
+      log45.error("User-inbox dispatch failed", {
         event: "ap.user_inbox.dispatch_error",
         activityType,
         actor,
@@ -40505,7 +40899,7 @@ var MAX_SHARED_INBOX_FANOUT = 1e3;
 async function dispatchSharedInboxActivity(c, db, baseUrl, { activity, activityType, actor, sourceActivityId }) {
   await cacheRemoteActor(c, actor, baseUrl);
   if (!isHandledActivityType(activityType)) {
-    log43.warn("Unhandled activity type", {
+    log45.warn("Unhandled activity type", {
       event: "ap.activity.unhandled_type",
       activityType,
       actor
@@ -40525,7 +40919,7 @@ async function dispatchSharedInboxActivity(c, db, baseUrl, { activity, activityT
         return "accepted";
       }
       if (!objectScoped.target) {
-        log43.info("Shared-inbox object-actor activity names no local target", {
+        log45.info("Shared-inbox object-actor activity names no local target", {
           event: "ap.shared_inbox.object_actor_no_target",
           activityType,
           actor,
@@ -40556,7 +40950,7 @@ async function dispatchSharedInboxActivity(c, db, baseUrl, { activity, activityT
     MAX_SHARED_INBOX_FANOUT
   );
   if (resolution.invalidReason) {
-    log43.warn("Shared-inbox activity has invalid addressing", {
+    log45.warn("Shared-inbox activity has invalid addressing", {
       event: "ap.shared_inbox.addressing_invalid",
       activityType,
       actor,
@@ -40566,14 +40960,14 @@ async function dispatchSharedInboxActivity(c, db, baseUrl, { activity, activityT
   }
   if (resolution.recipients.length === 0) {
     if (resolution.cls === "audience") {
-      log43.info("Shared-inbox audience activity has no local subscribers", {
+      log45.info("Shared-inbox audience activity has no local subscribers", {
         event: "ap.shared_inbox.no_subscribers",
         activityType,
         actor
       });
       return "accepted";
     }
-    log43.warn("Shared-inbox activity resolved no local recipients", {
+    log45.warn("Shared-inbox activity resolved no local recipients", {
       event: "ap.shared_inbox.undeliverable",
       activityType,
       actor,
@@ -40593,7 +40987,7 @@ async function dispatchSharedInboxActivity(c, db, baseUrl, { activity, activityT
       });
     } catch (e) {
       dispatchFailed = true;
-      log43.error("Shared-inbox dispatch failed for one recipient", {
+      log45.error("Shared-inbox dispatch failed for one recipient", {
         event: "ap.shared_inbox.dispatch_error",
         activityType,
         actor,
@@ -40614,7 +41008,7 @@ ap.post("/ap/inbox", async (c) => {
     baseUrl,
     (result) => dispatchSharedInboxActivity(c, db, baseUrl, result),
     ({ activityType, actor }, error) => {
-      log43.error("Shared-inbox dispatch failed", {
+      log45.error("Shared-inbox dispatch failed", {
         event: "ap.shared_inbox.dispatch_error",
         activityType,
         actor,
@@ -40649,7 +41043,7 @@ init_drizzle_orm();
 init_db2();
 init_ap_ids();
 init_logger2();
-var log44 = logger.child({ component: "activitypub.outbox" });
+var log46 = logger.child({ component: "activitypub.outbox" });
 var readActivityPubObject = async (c) => {
   const db = c.get("db");
   const id = c.req.param("id");
@@ -40683,7 +41077,7 @@ var readActivityPubObject = async (c) => {
     const signature = await verifyGetHttpSignature(c.req.raw, db);
     const signingActor = signature.valid ? signature.signingActor : void 0;
     if (!signingActor || !await canViewerReadObjectFull(db, obj, signingActor)) {
-      log44.info("ActivityPub object read denied by canonical gate", {
+      log46.info("ActivityPub object read denied by canonical gate", {
         event: "ap.object.read_denied",
         objApId,
         visibility: obj.visibility,
@@ -40738,6 +41132,7 @@ var readActivityPubObject = async (c) => {
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/activitypub/outbox-activity-page.ts
 init_drizzle_orm();
 init_db2();
+init_community_visibility();
 init_blocklist();
 init_ap_ids();
 
@@ -40771,7 +41166,7 @@ function decodeCursor(raw2) {
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/activitypub/outbox-activity-page.ts
 var PUBLIC_OUTBOX_VISIBILITIES = ["public", "unlisted"];
 var PUBLIC_OUTBOX_ACTIVITY_TYPES = ["Create", "Announce"];
-var PUBLIC_COLLECTION3 = "https://www.w3.org/ns/activitystreams#Public";
+var PUBLIC_COLLECTION4 = "https://www.w3.org/ns/activitystreams#Public";
 function remotePublicAnnounceGate() {
   return and(
     eq(activities.type, "Announce"),
@@ -40787,12 +41182,12 @@ function remotePublicAnnounceGate() {
       WHERE NOT EXISTS (
         SELECT 1 FROM addressing GROUP BY key HAVING count(*) > 1
       ) AND (
-        (address.type = 'text' AND address.value = ${PUBLIC_COLLECTION3})
+        (address.type = 'text' AND address.value = ${PUBLIC_COLLECTION4})
         OR (address.type = 'array' AND EXISTS (
           SELECT 1
           FROM json_each(CASE WHEN address.type = 'array'
             THEN address.value ELSE '[]' END) AS recipient
-          WHERE recipient.type = 'text' AND recipient.value = ${PUBLIC_COLLECTION3}
+          WHERE recipient.type = 'text' AND recipient.value = ${PUBLIC_COLLECTION4}
         ))
       )
     )`
@@ -41653,6 +42048,7 @@ init_logger2();
 init_drizzle_orm();
 init_drizzle_orm();
 init_db2();
+init_community_visibility();
 init_feed_exclude();
 init_blocklist();
 
@@ -41661,6 +42057,7 @@ init_drizzle_orm();
 init_db2();
 init_ap_ids();
 init_blocklist();
+init_chunk();
 function toolLimit(value, fallback, max) {
   const normalized = value == null ? void 0 : String(value);
   return parseLimit(normalized, fallback, max);
@@ -41972,14 +42369,15 @@ async function handleDeletePost(c, input, actor) {
     visibility: objects.visibility,
     communityApId: objects.communityApId,
     toJson: objects.toJson,
-    ccJson: objects.ccJson
+    ccJson: objects.ccJson,
+    audienceJson: objects.audienceJson
   }).from(objects).where(
     and(
       toolPostWhereByIdOrApId(c.env.APP_URL, postId),
       eq(objects.attributedTo, actor.ap_id)
     )
   ).get();
-  if (!post) {
+  if (!post || !await deleteAuthorizedPost(db, c, actor, post, "deferred")) {
     return c.json(
       {
         success: false,
@@ -41988,7 +42386,6 @@ async function handleDeletePost(c, input, actor) {
       404
     );
   }
-  await deleteAuthorizedPost(db, c, actor, post, "deferred");
   return c.json(ok({ deleted: true }));
 }
 function findToolInteractionPost(c, db, postId) {
@@ -42288,6 +42685,7 @@ async function handleGetDmMessages(c, input, actor) {
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/takos-tools/timeline.ts
 init_drizzle_orm();
 init_db2();
+init_community_visibility();
 init_feed_exclude();
 init_notification_eligibility();
 async function handleGetTimeline(c, input, actor) {
@@ -42367,7 +42765,7 @@ async function handleGetNotifications(c, input, actor) {
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/takos-tools.ts
 var takosTools = new Hono2();
-var log45 = logger.child({ component: "takos.tools" });
+var log47 = logger.child({ component: "takos.tools" });
 takosTools.use("*", async (c, next) => {
   if (c.env.ENABLE_TAKOS_TOOLS !== "true") {
     return c.notFound();
@@ -42435,7 +42833,7 @@ takosTools.post("/:name", async (c) => {
         );
     }
   } catch (error) {
-    log45.error("Takos tool failed", {
+    log47.error("Takos tool failed", {
       event: "takos.tools.failed",
       toolName,
       error
@@ -42454,7 +42852,7 @@ init_ap_ids();
 init_blocklist();
 init_logger2();
 var recommendations = new Hono2();
-var log46 = logger.child({ component: "recommendations" });
+var log48 = logger.child({ component: "recommendations" });
 recommendations.get("/users", async (c) => {
   const actor = c.get("actor");
   if (!actor) return c.json({ error: "Unauthorized" }, 401);
@@ -42507,7 +42905,7 @@ recommendations.get("/users", async (c) => {
     });
     return c.json({ users });
   } catch (error) {
-    log46.warn("Recommendations failed; returning empty suggestions", {
+    log48.warn("Recommendations failed; returning empty suggestions", {
       event: "recommendations.failed",
       actorApId: myApId,
       error
@@ -42525,6 +42923,7 @@ init_blocklist();
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/blocklist-purge.ts
 init_drizzle_orm();
 init_db2();
+init_chunk();
 init_blocklist();
 init_activitypub_actor_identity();
 init_logger2();
@@ -42746,7 +43145,7 @@ async function purgeActorInteractionEdges(db, blockedApId) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/blocklist-purge.ts
-var log47 = logger.child({ component: "blocklist" });
+var log49 = logger.child({ component: "blocklist" });
 function activityPubUrlHostMatchesDomain(column, domain) {
   const lowerUrl = sql`lower(${column})`;
   const schemeSeparator = sql`instr(${lowerUrl}, '://')`;
@@ -42875,7 +43274,7 @@ async function purgeActorContent(db, blockedApId, media2) {
     });
     return { complete: true, deletedObjects, deletedActivities };
   } catch (err) {
-    log47.warn("blocklist.purgeActorContent failed", {
+    log49.warn("blocklist.purgeActorContent failed", {
       event: "blocklist.purge_actor_failed",
       actor: blockedApId,
       error: err
@@ -42912,7 +43311,7 @@ async function purgeDomainContent(db, domainOrUrl, media2) {
     );
     return { complete: true, deletedObjects, deletedActivities };
   } catch (err) {
-    log47.warn("blocklist.purgeDomainContent failed", {
+    log49.warn("blocklist.purgeDomainContent failed", {
       event: "blocklist.purge_domain_failed",
       domain,
       error: err
@@ -43952,7 +44351,7 @@ var rtc_default = rtc;
 
 // node_modules/@takosjp/yurucommu-core/src/backend/middleware/csrf.ts
 init_logger2();
-var log48 = logger.child({ component: "middleware.csrf" });
+var log50 = logger.child({ component: "middleware.csrf" });
 var STATE_CHANGING_METHODS = /* @__PURE__ */ new Set(["POST", "PUT", "DELETE", "PATCH"]);
 function getOrigin(url) {
   if (!url) return null;
@@ -44010,7 +44409,7 @@ function rejectDisallowedOrigin(c) {
   const allowedOrigins = buildAllowedOrigins(c.env);
   const requestOrigin = c.req.header("Origin") || getOrigin(c.req.header("Referer") ?? null);
   if (!requestOrigin) {
-    log48.warn("CSRF check failed: missing origin", {
+    log50.warn("CSRF check failed: missing origin", {
       event: "csrf.check.missing_origin",
       method: c.req.method,
       path: c.req.path
@@ -44031,7 +44430,7 @@ function rejectDisallowedOrigin(c) {
     if (isDevLocalhost(appUrl) && ro && (ro === "localhost" || ro === "127.0.0.1" || ro === "[::1]")) {
       return null;
     }
-    log48.warn("CSRF check failed: origin mismatch", {
+    log50.warn("CSRF check failed: origin mismatch", {
       event: "csrf.check.origin_mismatch",
       method: c.req.method,
       path: c.req.path,
@@ -44252,13 +44651,13 @@ async function purgeExpiredNotificationPushJobs(db, now = /* @__PURE__ */ new Da
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/runtime/outbox-sweep.ts
-async function runOutboxSweep(env, log55, sweepRealtime) {
+async function runOutboxSweep(env, log57, sweepRealtime) {
   try {
     await enqueuePendingDeliveryFanoutJobs(env);
     await enqueuePendingDeliveryEndpointJobs(env);
     await enqueuePendingDeliveryResolutionJobs(env);
   } catch (error) {
-    log55.error("Failed to enqueue durable federation outbox", {
+    log57.error("Failed to enqueue durable federation outbox", {
       event: "delivery.outbox.enqueue_failed",
       error
     });
@@ -44266,7 +44665,7 @@ async function runOutboxSweep(env, log55, sweepRealtime) {
   try {
     await enqueuePendingNotificationPushJobs(env);
   } catch (error) {
-    log55.error("Failed to enqueue notification push outbox", {
+    log57.error("Failed to enqueue notification push outbox", {
       event: "notification.push.enqueue_failed",
       error
     });
@@ -44279,7 +44678,7 @@ init_realtime_hub();
 init_wait_until();
 var lastOutboxRecoverySweep = 0;
 var outboxSweeps = /* @__PURE__ */ new WeakMap();
-function requestOutboxSweep(env, log55) {
+function requestOutboxSweep(env, log57) {
   const key = env.DB_INSTANCE;
   const existing = outboxSweeps.get(key);
   if (existing) {
@@ -44295,7 +44694,7 @@ function requestOutboxSweep(env, log55) {
     try {
       do {
         state.rerun = false;
-        await runOutboxSweep(env, log55, sweepRealtimeNotifications);
+        await runOutboxSweep(env, log57, sweepRealtimeNotifications);
       } while (state.rerun);
     } finally {
       if (outboxSweeps.get(key) === state) outboxSweeps.delete(key);
@@ -44303,7 +44702,7 @@ function requestOutboxSweep(env, log55) {
   })();
   return state.promise;
 }
-function mountRequestOutboxSweep(app2, log55) {
+function mountRequestOutboxSweep(app2, log57) {
   app2.use("*", async (c, next) => {
     const baseEnv = c.env;
     c.set("db", c.env.DB_INSTANCE);
@@ -44315,7 +44714,7 @@ function mountRequestOutboxSweep(app2, log55) {
     const recoveryDue = now - lastOutboxRecoverySweep >= 6e4;
     if (acceptedMutation || recoveryDue) {
       if (recoveryDue) lastOutboxRecoverySweep = now;
-      const sweep = requestOutboxSweep(baseEnv, log55);
+      const sweep = requestOutboxSweep(baseEnv, log57);
       if (!tryRegisterWaitUntil(c, sweep)) await sweep;
     }
   });
@@ -44325,7 +44724,7 @@ function mountRequestOutboxSweep(app2, log55) {
 var YURUCOMMU_BACKEND_PLUGIN_API_VERSION = 1;
 
 // node_modules/@takosjp/yurucommu-core/src/backend/index.ts
-var log49 = logger.child({ component: "backend.index" });
+var log51 = logger.child({ component: "backend.index" });
 var MEDIA_UPLOAD_BODY_LIMIT_BYTES = 48 * 1024 * 1024;
 var INBOX_BODY_LIMIT_BYTES = 512 * 1024;
 var INBOX_PATH_PATTERNS = [
@@ -44407,7 +44806,7 @@ function applyGlobalMiddleware(app2, browserMedia = {}) {
     );
     setSecurityHeader("Strict-Transport-Security", "max-age=31536000");
   });
-  mountRequestOutboxSweep(app2, log49);
+  mountRequestOutboxSweep(app2, log51);
   app2.use("/api/*", async (c, next) => {
     await extractActorFromSession(c);
     await admitSessionRequest(c, next);
@@ -44520,7 +44919,7 @@ function publicOriginMiddleware() {
     } catch (error) {
       if (!warned) {
         warned = true;
-        log49.warn("Could not establish this instance's public origin", {
+        log51.warn("Could not establish this instance's public origin", {
           event: "runtime.public_origin.unestablished",
           error
         });
@@ -44560,7 +44959,7 @@ function createYurucommuBackendApp(options = {}) {
   for (const plugin of plugins) {
     plugin.afterRoutes?.(pluginContext);
   }
-  app2.all("*", createStaticFallback(log49));
+  app2.all("*", createStaticFallback(log51));
   return app2;
 }
 var app = createYurucommuBackendApp();
@@ -44576,7 +44975,7 @@ init_queue_transport();
 init_metrics();
 init_fanout_outbox();
 var MAX_AUTO_DLQ_REDRIVES = 3;
-function createDeliveryDlqHandler(log55) {
+function createDeliveryDlqHandler(log57) {
   async function handleAutoDeadLetteredMessage(env, body) {
     if (body.type === "notification_push") {
       try {
@@ -44584,14 +44983,14 @@ function createDeliveryDlqHandler(log55) {
           env.DB_INSTANCE,
           body.jobId
         );
-        log55.error("notification_push dead-lettered; reset durable outbox row", {
+        log57.error("notification_push dead-lettered; reset durable outbox row", {
           event: "delivery.dlq.notification_push_recovered",
           jobId: body.jobId,
           recovered
         });
         emitMetric("delivery.dlq.notification_push_recovered", 1, {});
       } catch (error) {
-        log55.error("Failed to recover dead-lettered notification_push", {
+        log57.error("Failed to recover dead-lettered notification_push", {
           event: "delivery.dlq.notification_push_recover_failed",
           jobId: body.jobId,
           error
@@ -44613,7 +45012,7 @@ function createDeliveryDlqHandler(log55) {
           );
         }
       }
-      log55.error("Delivery message exhausted automatic DLQ redrives; dropping", {
+      log57.error("Delivery message exhausted automatic DLQ redrives; dropping", {
         event: "delivery.dlq.auto_redrive_exhausted",
         messageType: body.type,
         autoDlqAttempt
@@ -44629,7 +45028,7 @@ function createDeliveryDlqHandler(log55) {
       scheduledAt: nowIso2()
     };
     await sendQueueMessageRequired(env, redriven, 60);
-    log55.error(
+    log57.error(
       "Delivery message auto-dead-lettered; bounded redrive scheduled",
       {
         event: "delivery.dlq.auto_redrive_scheduled",
@@ -44650,7 +45049,7 @@ function createDeliveryDlqHandler(log55) {
             await handleAutoDeadLetteredMessage(env, body);
             message.ack();
           } catch (error) {
-            log55.warn("Failed to recover auto-dead-lettered message", {
+            log57.warn("Failed to recover auto-dead-lettered message", {
               event: "delivery.dlq.auto_recovery_failed",
               messageType: body.type,
               error
@@ -44662,7 +45061,7 @@ function createDeliveryDlqHandler(log55) {
           }
           continue;
         }
-        log55.warn("Invalid DLQ message format, skipping", {
+        log57.warn("Invalid DLQ message format, skipping", {
           event: "delivery.dlq.invalid_message",
           bodyPreview: JSON.stringify(body).slice(0, 200)
         });
@@ -44670,7 +45069,7 @@ function createDeliveryDlqHandler(log55) {
         message.ack();
         continue;
       }
-      log55.error("Delivery job dead-lettered", {
+      log57.error("Delivery job dead-lettered", {
         event: "delivery.dlq.job_dead_lettered",
         jobId: body.jobId,
         activityId: body.activityId,
@@ -44681,7 +45080,7 @@ function createDeliveryDlqHandler(log55) {
       });
       const reconcileAttempt = body.reconcileAttempt ?? 0;
       if (reconcileAttempt >= MAX_RECONCILE_ATTEMPTS) {
-        log55.warn("Delivery job exhausted reconciliation budget; giving up", {
+        log57.warn("Delivery job exhausted reconciliation budget; giving up", {
           event: "delivery.dlq.reconciliation_exhausted",
           jobId: body.jobId,
           endpoint: body.endpoint,
@@ -44697,7 +45096,7 @@ function createDeliveryDlqHandler(log55) {
           DELIVERY_RECONCILE_DELAY_SECONDS
         );
       } catch (e) {
-        log55.warn("Failed to schedule DLQ reconciliation", {
+        log57.warn("Failed to schedule DLQ reconciliation", {
           event: "delivery.dlq.reconciliation_schedule_failed",
           jobId: body.jobId,
           error: e
@@ -45415,7 +45814,7 @@ async function instanceWebPushTopic(env, recipient, conversation) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/web-push/delivery.ts
-var log50 = logger.child({ component: "notification.push" });
+var log52 = logger.child({ component: "notification.push" });
 var WEB_PUSH_TITLES = {
   yurucommu: "Yurucommu",
   yurume: "Yurumeet"
@@ -45506,7 +45905,7 @@ async function deliverWebPushPusher(env, db, row, content) {
   const stored = parseStoredPusherData(row.dataJson);
   if (!await pusherSessionIsLive(db, row.actorApId, stored)) {
     await deletePusherRow(db, row);
-    log50.info("Removed a web push subscription whose session has ended", {
+    log52.info("Removed a web push subscription whose session has ended", {
       event: "notification.push.webpush_session_ended"
     });
     return { retryIds: [], retryAfterSeconds: 0, error: null };
@@ -45556,7 +45955,7 @@ async function deliverWebPushPusher(env, db, row, content) {
         error: `web push: ${outcome.error}`
       };
     case "failed":
-      log50.warn("Web push delivery failed permanently for this attempt", {
+      log52.warn("Web push delivery failed permanently for this attempt", {
         event: "notification.push.webpush_failed",
         status: outcome.status,
         endpointOrigin: new URL(row.gatewayUrl).origin
@@ -45626,7 +46025,7 @@ async function checkWebPushEndpointResolved(env, endpoint) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/notification-push.ts
-var log51 = logger.child({ component: "notification.push" });
+var log53 = logger.child({ component: "notification.push" });
 var MAX_NOTIFICATION_PUSH_DISPATCH = 16;
 var STALE_PROCESSING_MS = 2 * 60 * 1e3;
 async function processNotificationPushJob(env, body, message) {
@@ -45828,7 +46227,7 @@ async function processNotificationPushJob(env, body, message) {
       return;
     }
     if (delaySeconds === null) {
-      log51.error("Notification push exhausted its retry budget", {
+      log53.error("Notification push exhausted its retry budget", {
         event: "notification.push.exhausted",
         jobId: job.id,
         attempts
@@ -45873,7 +46272,7 @@ function parsePendingIds(value) {
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/delivery/queue-consumer.ts
-var log54 = logger.child({ component: "delivery.queue" });
+var log56 = logger.child({ component: "delivery.queue" });
 var dispatchLog = logger.child({ component: "backend.index" });
 var BULKHEAD_PER_DOMAIN = 3;
 var BULKHEAD_GLOBAL_CONCURRENCY = 10;
@@ -45917,7 +46316,7 @@ async function handleDeliveryQueueBatch(batch, env) {
   for (const message of batch.messages) {
     const body = message.body;
     if (!isDeliveryQueueMessageV1(body)) {
-      log54.warn("Invalid delivery message format, skipping", {
+      log56.warn("Invalid delivery message format, skipping", {
         event: "delivery.queue.invalid_message",
         bodyPreview: JSON.stringify(body).slice(0, 200)
       });
@@ -45952,7 +46351,7 @@ async function handleDeliveryQueueBatch(batch, env) {
           assertNever3(body);
       }
     } catch (e) {
-      log54.error("Non-delivery message failed", {
+      log56.error("Non-delivery message failed", {
         event: "delivery.queue.non_delivery_failed",
         messageType: body.type,
         error: e
@@ -45977,7 +46376,7 @@ async function handleDeliveryQueueBatch(batch, env) {
         );
       } catch (e) {
         const body = m.body;
-        log54.error("deliver_endpoint failed", {
+        log56.error("deliver_endpoint failed", {
           event: "delivery.queue.deliver_endpoint_failed",
           jobId: body?.jobId,
           error: e
@@ -45986,12 +46385,12 @@ async function handleDeliveryQueueBatch(batch, env) {
       }
     }
   );
-  await runOutboxSweep(env, log54, async (sweepEnv) => {
+  await runOutboxSweep(env, log56, async (sweepEnv) => {
     const { sweepRealtimeNotifications: sweepRealtimeNotifications2 } = await Promise.resolve().then(() => (init_realtime_hub(), realtime_hub_exports));
     await sweepRealtimeNotifications2(sweepEnv);
   });
 }
-var handleDeliveryDlqBatch = createDeliveryDlqHandler(log54);
+var handleDeliveryDlqBatch = createDeliveryDlqHandler(log56);
 
 // node_modules/@takosjp/yurucommu-core/src/backend/retention.ts
 init_fanout_outbox();
@@ -46019,6 +46418,10 @@ async function runYurucommuRetention(env) {
   const reapedRemoteActorFetchFailures = await retentionStep(
     "remote_actor_fetch_failures",
     () => reapRemoteActorFetchFailures(env.DB_INSTANCE)
+  );
+  const endedPrivateCommunityFollows = await retentionStep(
+    "private_community_follows",
+    () => endRemoteFollowsOfPrivateCommunities(env)
   );
   const enqueuedDeliveryFanoutJobs = await retentionStep(
     "delivery_fanout",
@@ -46059,6 +46462,7 @@ async function runYurucommuRetention(env) {
     expiredStories,
     reapedTombstones,
     reapedRemoteActorFetchFailures,
+    endedPrivateCommunityFollows,
     enqueuedDeliveryFanoutJobs,
     enqueuedDeliveryEndpointJobs,
     enqueuedDeliveryResolutionJobs,

@@ -133,7 +133,7 @@ Official publications go through the single deploy entrypoint (`bun run deploy -
 - `bun run deploy -- yurumeet-worker-release [--dry-run|--execute]` — immutable GitHub Release publication
 - `bun run deploy -- yurumeet-site --environment=integration|production` — `yurumeet.com` landing page publication (see [`site/DEPLOY.md`](site/DEPLOY.md))
 
-The current Worker embeds Core 4.3.5, which requires migrations 0042 and 0043
+The current Worker embeds Core 4.3.6, which requires migrations 0042 and 0043
 and ships 0044.
 The code-only `yurumeet-worker` deploy refuses this Worker before upload, because
 it cannot prove that the previous Worker stopped writing before those migrations.

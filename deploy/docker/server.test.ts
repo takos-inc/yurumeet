@@ -1012,6 +1012,20 @@ describe("scheduled retention", () => {
       "INSERT INTO remote_actor_fetch_failures (actor_ap_id, kind, reason, updated_at) VALUES ('https://remote.invalid/users/gone', 'gone', 'fetch_not_ok', ?)",
       old,
     );
+    // A private community that still has a follower on another server.
+    const group = `${origin}/ap/groups/private`;
+    run(
+      "INSERT INTO communities (ap_id, preferred_username, name, inbox, outbox, followers_url, visibility, public_key_pem, private_key_pem, created_by) VALUES (?, 'private', 'Private', ?, ?, ?, 'private', 'key', 'key', ?)",
+      group,
+      `${group}/inbox`,
+      `${group}/outbox`,
+      `${group}/followers`,
+      owner,
+    );
+    run(
+      "INSERT INTO follows (follower_ap_id, following_ap_id, status, activity_ap_id) VALUES ('https://remote.invalid/users/member', ?, 'accepted', 'https://remote.invalid/follows/1')",
+      group,
+    );
     // Work whose queue message was lost in an earlier process.
     const activity = `${origin}/ap/activities/post`;
     run(
@@ -1087,6 +1101,7 @@ describe("scheduled retention", () => {
         uploadRecords: count("media_uploads"),
         uploadAttempts: count("media_upload_attempts"),
         fileDeletionJobs: count("media_blob_deletion_jobs"),
+        privateCommunityFollows: count("follows"),
         unsentFanouts: count("delivery_fanouts WHERE status = 'pending'"),
         unsentDeliveries: count(
           "delivery_queue WHERE id = 'endpoint' AND status = 'pending'",
@@ -1108,6 +1123,7 @@ describe("scheduled retention", () => {
     const logs = (await output).join("\n");
 
     expect(leftWork(), logs).toEqual([]);
+    expect(count("activities WHERE type = 'Reject'")).toBe(1);
     for (const id of Object.values(ids)) {
       expect(existsSync(file(`${id}.jpg`))).toBe(false);
     }
