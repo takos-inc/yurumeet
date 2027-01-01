@@ -23,8 +23,12 @@ locals {
     sha256 = var.schema_manifest_sha256
   }
 
-  delivery_queue_name = "${var.project_name}-delivery"
-  delivery_dlq_name   = "${var.project_name}-delivery-dlq"
+  # The Host chooses the name that a batch carries: `batch.queue` equals the
+  # Queue's `output.queueName`, not the Resource name given below. The Worker
+  # refuses a batch whose queue matches neither variable, so both values have to
+  # come from the Host's own output.
+  delivery_queue_name = jsondecode(edge_queue.delivery.output_json).queueName
+  delivery_dlq_name   = jsondecode(edge_queue.delivery_dlq.output_json).queueName
 
   has_oidc                 = var.takosumi_accounts_issuer_url != "" && var.takosumi_accounts_client_id != ""
   effective_oidc_owner_sub = var.takosumi_accounts_owner_sub != "" ? var.takosumi_accounts_owner_sub : var.oidc_owner_sub
@@ -125,14 +129,14 @@ resource "edge_object_bucket" "media" {
 }
 
 resource "edge_queue" "delivery" {
-  name = local.delivery_queue_name
+  name = "${var.project_name}-delivery"
   spec = {
     message_retention_seconds = 345600
   }
 }
 
 resource "edge_queue" "delivery_dlq" {
-  name = local.delivery_dlq_name
+  name = "${var.project_name}-delivery-dlq"
   spec = {
     message_retention_seconds = 1209600
   }

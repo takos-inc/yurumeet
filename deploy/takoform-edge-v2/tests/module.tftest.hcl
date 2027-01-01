@@ -5,6 +5,12 @@ mock_provider "edge" {
       url      = "https://v2-mockworker.apps.takoserver.com/"
     }
   }
+
+  mock_resource "edge_queue" {
+    defaults = {
+      output_json = "{\"queueId\":\"mock-queue\",\"queueName\":\"q_mock\"}"
+    }
+  }
 }
 
 mock_provider "random" {
@@ -62,13 +68,11 @@ run "oidc_install_wires_native_edge_v2_resources_and_omits_app_url" {
       edge_worker.worker.spec.compatibility_date == "2026-07-16" &&
       toset(edge_worker.worker.spec.compatibility_flags) == toset(["global_fetch_strictly_public", "nodejs_compat"]) &&
       edge_worker.worker.spec.vars.YURUCOMMU_RUNTIME_LANE == "cloudflare" &&
-      edge_worker.worker.spec.vars.DELIVERY_QUEUE_NAME == "demo-talk-delivery" &&
-      edge_worker.worker.spec.vars.DELIVERY_DLQ_NAME == "demo-talk-delivery-dlq" &&
       edge_worker.worker.spec.vars.TAKOSUMI_ACCOUNTS_ISSUER_URL == "https://accounts.example.com" &&
       edge_worker.worker.spec.vars.TAKOSUMI_ACCOUNTS_CLIENT_ID == "yurumeet-public-client" &&
       edge_worker.worker.spec.vars.OIDC_OWNER_SUB == "owner-subject-123"
     )
-    error_message = "Native cloudflare lane, queue identities, and Takosumi Accounts OIDC variables must be wired into spec.vars."
+    error_message = "Native cloudflare lane and Takosumi Accounts OIDC variables must be wired into spec.vars."
   }
 
   assert {

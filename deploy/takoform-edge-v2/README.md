@@ -10,6 +10,8 @@ This OpenTofu module deploys Yurumeet onto any Takoform v1 (`takoform.com/v1`) H
 - `edge_worker` (atomic blue/green updates, write-only `private_inputs_wo` + `private_inputs_wo_version`, native `D1Database`/`KVNamespace`/`R2Bucket`/`Queue` bindings, and Host-assigned `url` and `hostname`)
 - `edge_queue_consumer` (both consumers) and `edge_cron_trigger` (`0 * * * *`)
 
+The Host chooses the name that a queue batch carries, so the module passes `queueName` from each Queue's output to the Worker as `DELIVERY_QUEUE_NAME` and `DELIVERY_DLQ_NAME`. A plan for a new install shows both values as known after apply. The Worker refuses a batch from any other queue and leaves its messages for a retry.
+
 Because Edge Forms `2.0.0` exposes open `workerd` runtime interfaces directly, Yurumeet runs its standard native Worker bundle (`dist/takos-worker.js`, `YURUCOMMU_RUNTIME_LANE = "cloudflare"`) with no Edge v1 translation shim.
 
 ## Artifact Wire Format and Direct HTTP 200 Hosting

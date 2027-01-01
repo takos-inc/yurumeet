@@ -5,6 +5,12 @@ mock_provider "edge" {
       url      = "https://v2-mockworker.apps.takoserver.com/"
     }
   }
+
+  mock_resource "edge_queue" {
+    defaults = {
+      output_json = "{\"queueId\":\"mock-queue\",\"queueName\":\"q_mock\"}"
+    }
+  }
 }
 
 mock_provider "random" {
