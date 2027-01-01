@@ -10,7 +10,14 @@ import {
 } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -274,6 +281,111 @@ describe("createSafeLocalStorage", () => {
 
     await storage.delete("media/hello.txt");
     expect(await storage.get("media/hello.txt")).toBeNull();
+  });
+
+  test("lists the stored keys below a prefix and nothing else", async () => {
+    const root = await makeTempDir("yurumeet-storage-list-");
+    const storageDir = path.join(root, "storage");
+    const outsideDir = path.join(root, "outside");
+    const storage = await createSafeLocalStorage(storageDir);
+    const put = (key: string, contentType?: string) =>
+      storage.put(key, key, { contentType });
+    const list = (prefix: string, limit = 100) => storage.list!(prefix, limit);
+
+    await put("hosted/a/demo/index.html", "text/html");
+    await put("hosted/a/demo/assets/app.js", "text/javascript");
+    await put("hosted/a/demo/plain");
+    await put("hosted/a/other.meta.json/index.html", "text/html");
+    await put("hosted/ab/demo/index.html", "text/html");
+    await put("hosted/note.txt", "text/plain");
+    await put("uploads/hosted/a/photo.png", "image/png");
+    const ofA = [
+      "hosted/a/demo/assets/app.js",
+      "hosted/a/demo/index.html",
+      "hosted/a/demo/plain",
+      "hosted/a/other.meta.json/index.html",
+    ];
+    const all = [
+      ...ofA,
+      "hosted/ab/demo/index.html",
+      "hosted/note.txt",
+      "uploads/hosted/a/photo.png",
+    ];
+
+    // Links and other entries that are not files of this storage.
+    await mkdir(outsideDir, { recursive: true });
+    await writeFile(path.join(outsideDir, "secret.txt"), "nope");
+    await symlink(outsideDir, path.join(storageDir, "hosted/a/linked"));
+    await symlink(
+      path.join(outsideDir, "secret.txt"),
+      path.join(storageDir, "hosted/a/demo/linked.txt"),
+    );
+    await symlink(storageDir, path.join(storageDir, "hosted/a/loop"));
+    await writeFile(path.join(storageDir, "hosted/a/demo/back\\slash"), "x");
+
+    expect(await list("hosted/a/")).toEqual({ keys: ofA, complete: true });
+    expect(await list("hosted/a/other.meta.json/")).toEqual({
+      keys: ofA.slice(3),
+      complete: true,
+    });
+    // A prefix is a plain string: it may end in the middle of a name.
+    expect((await list("hosted/a")).keys).toEqual(all.slice(0, 5));
+    expect((await list("")).keys).toEqual(all);
+
+    expect(await list("hosted/a/", 4)).toEqual({ keys: ofA, complete: true });
+    expect(await list("hosted/a/", 3)).toEqual({
+      keys: ofA.slice(0, 3),
+      complete: false,
+    });
+    for (const nothing of ["hosted/b/", "missing/x/", "hosted/a/demo/zz"]) {
+      expect(await list(nothing)).toEqual({ keys: [], complete: true });
+    }
+
+    // A prefix cannot lead out of the storage.
+    for (const invalid of [
+      "/",
+      "../outside/",
+      "hosted/../../outside/",
+      "hosted/./a/",
+      "hosted//a/",
+      "hosted\\a/",
+      "hosted/a/linked/",
+      "hosted/a/loop/hosted/",
+    ]) {
+      await expect(list(invalid), invalid).rejects.toThrow();
+    }
+  });
+
+  test("everything that list returns can be deleted, page by page", async () => {
+    const root = await makeTempDir("yurumeet-storage-purge-");
+    const storageDir = path.join(root, "storage");
+    const storage = await createSafeLocalStorage(storageDir);
+    for (let i = 0; i < 5; i += 1) {
+      await storage.put(`hosted/a/demo/${i}.html`, "x", {
+        contentType: "text/html",
+      });
+    }
+    await storage.put("hosted/ab/demo/index.html", "kept", {
+      contentType: "text/html",
+    });
+    // What a put leaves behind when the process stops in the middle of it.
+    for (const name of ["index.html", "index.html.meta.json"]) {
+      const copy = `hosted/a/demo/${name}.${crypto.randomUUID()}.tmp`;
+      await writeFile(path.join(storageDir, copy), "private text");
+    }
+
+    const sizes: number[] = [];
+    for (let complete = false; !complete;) {
+      const page = await storage.list!("hosted/a/", 4);
+      sizes.push(page.keys.length);
+      await storage.delete(page.keys);
+      complete = page.complete;
+    }
+    expect(sizes).toEqual([4, 3]);
+    expect(await readdir(path.join(storageDir, "hosted/a/demo"))).toEqual([]);
+    const kept = await storage.get("hosted/ab/demo/index.html");
+    expect(kept?.contentType).toBe("text/html");
+    expect(await new Response(kept?.body).text()).toBe("kept");
   });
 });
 
@@ -998,6 +1110,18 @@ describe("scheduled retention", () => {
     addActor("former", old);
     const leaving = addActor("leaving");
     run(
+      "UPDATE actors SET takos_user_id = 'takos:tsub_leaving' WHERE ap_id = ?",
+      leaving,
+    );
+    const storage = await createSafeLocalStorage(storageDir);
+    for (const key of [
+      "hosted/tsub_leaving/demo/index.html",
+      "hosted/tsub_leaving/demo/assets/app.js",
+      "hosted/tsub_leaving2/demo/index.html",
+    ]) {
+      await storage.put(key, key, { contentType: "text/html" });
+    }
+    run(
       "INSERT INTO account_deletions (id, root_actor_ap_id, root_public_key_pem, worker_token, lease_expires_at) VALUES ('deletion', ?, 'leaving-key', 'lost', ?)",
       leaving,
       old,
@@ -1127,6 +1251,10 @@ describe("scheduled retention", () => {
     for (const id of Object.values(ids)) {
       expect(existsSync(file(`${id}.jpg`))).toBe(false);
     }
+    // The apps of the deleted account are gone, and nobody else's.
+    expect((await storage.list!("hosted/", 10)).keys).toEqual([
+      "hosted/tsub_leaving2/demo/index.html",
+    ]);
     expect(logs).not.toContain("scheduled retention failed");
     expect(exitCode).toBe(0);
     db.close();

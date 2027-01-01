@@ -477,17 +477,8 @@ function assertStoragePathSafe(realBase: string, targetPath: string): void {
   }
 }
 
-function resolveStoragePaths(
-  realBase: string,
-  key: string,
-): { filePath: string; metaPath: string } {
-  if (
-    !key ||
-    key.startsWith("/") ||
-    key.includes("\0") ||
-    key.includes("\\") ||
-    key.endsWith(".meta.json")
-  ) {
+function resolveStoragePath(realBase: string, key: string): string {
+  if (!key || key.startsWith("/") || key.includes("\0") || key.includes("\\")) {
     throw new Error("Invalid storage key");
   }
   const segments = key.split("/");
@@ -500,10 +491,55 @@ function resolveStoragePaths(
   }
 
   const filePath = path.resolve(realBase, ...segments);
-  const metaPath = `${filePath}.meta.json`;
   assertStoragePathSafe(realBase, filePath);
+  return filePath;
+}
+
+/** An object is a file, and its content type is in a second file beside it. */
+const METADATA_SUFFIX = ".meta.json";
+
+function resolveStoragePaths(
+  realBase: string,
+  key: string,
+): { filePath: string; metaPath: string } {
+  if (key.endsWith(METADATA_SUFFIX)) {
+    throw new Error("Invalid storage key");
+  }
+  const filePath = resolveStoragePath(realBase, key);
+  const metaPath = `${filePath}${METADATA_SUFFIX}`;
   assertStoragePathSafe(realBase, metaPath);
   return { filePath, metaPath };
+}
+
+/**
+ * The keys below `directory` that start with `prefix`, depth first. Only what
+ * `get` can read is a key: metadata files, symbolic links and special files are
+ * not. A copy that an interrupted `put` left behind is one, so that whoever
+ * removes every key below a prefix also removes that content.
+ */
+async function* storedKeys(
+  directory: string,
+  parentKey: string,
+  prefix: string,
+): AsyncGenerator<string> {
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    if (isNotFoundError(error)) return;
+    throw error;
+  }
+  for (const name of names.sort()) {
+    const key = `${parentKey}${name}`;
+    if (!key.startsWith(prefix) || name.includes("\\")) continue;
+    const entryPath = path.join(directory, name);
+    const stats = lstatSync(entryPath, { throwIfNoEntry: false });
+    if (stats?.isDirectory()) {
+      yield* storedKeys(entryPath, `${key}/`, prefix);
+    } else if (stats?.isFile() && !name.endsWith(METADATA_SUFFIX)) {
+      yield key;
+    }
+  }
 }
 
 async function writeFileAtomically(
@@ -624,7 +660,8 @@ export async function createSafeLocalStorage(
       const keys = typeof keyOrKeys === "string" ? [keyOrKeys] : keyOrKeys;
       for (const key of keys) {
         const { filePath, metaPath } = resolveStoragePaths(realBase, key);
-        for (const candidate of [filePath, metaPath]) {
+        // The body goes last: `list` finds an interrupted deletion by it.
+        for (const candidate of [metaPath, filePath]) {
           try {
             const stats = lstatSync(candidate);
             if (!stats.isFile()) continue;
@@ -636,6 +673,22 @@ export async function createSafeLocalStorage(
           }
         }
       }
+    },
+
+    async list(
+      prefix: string,
+      limit: number,
+    ): Promise<{ keys: readonly string[]; complete: boolean }> {
+      const parentKey = prefix.slice(0, prefix.lastIndexOf("/") + 1);
+      const directory = parentKey
+        ? resolveStoragePath(realBase, parentKey.slice(0, -1))
+        : realBase;
+      const keys: string[] = [];
+      for await (const key of storedKeys(directory, parentKey, prefix)) {
+        if (keys.length >= limit) return { keys, complete: false };
+        keys.push(key);
+      }
+      return { keys, complete: true };
     },
   };
 }
