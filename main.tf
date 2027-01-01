@@ -258,7 +258,7 @@ variable "worker_bundle_path" {
 variable "worker_release_tag" {
   description = "GitHub release tag for the Worker. With no explicit bundle URL, select a published release from release.lock.json and verify its manifest. With an explicit URL, it must name worker.js under this exact tag. Set empty for a custom bundle URL or local worker_bundle_path."
   type        = string
-  default     = "v0.2.5"
+  default     = "v0.2.6"
 
   validation {
     condition     = trimspace(var.worker_release_tag) == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$", trimspace(var.worker_release_tag)))
@@ -269,7 +269,7 @@ variable "worker_release_tag" {
 variable "worker_bundle_url" {
   description = "Optional HTTPS URL for a prebuilt Worker module JS artifact. With worker_release_tag set, this must be that exact tag's worker.js asset. OpenTofu verifies worker_bundle_sha256 before upload."
   type        = string
-  default     = "https://github.com/takos-inc/yurumeet/releases/download/v0.2.5/worker.js"
+  default     = "https://github.com/takos-inc/yurumeet/releases/download/v0.2.6/worker.js"
 
   validation {
     condition     = trimspace(var.worker_bundle_url) == "" || can(regex("^https://[^[:space:]]+$", trimspace(var.worker_bundle_url)))

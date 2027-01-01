@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.2.6 - 2027-01-01
+
+- **Update every instance installed from `deploy/takoform-edge-v2`.** Its
+  background delivery did not work. The Host chooses the queue names, but the
+  module gave the Worker other names, so the Worker refused every queued
+  message. Posts, follows and messages did not reach other servers, community
+  posts did not reach member inboxes, and push notifications were not sent.
+  Other install methods were not affected.
+- To update, apply this version of the module with the same settings. Coming
+  from `0.2.5`, only the Worker's settings change; the queues, the database and
+  the files stay as they are. When updating from a version before `0.2.3`,
+  follow the update requirements in the `0.2.3` release notes first.
+- After the update, follows, replies, direct messages and reactions that were
+  still waiting for other servers start to go out within about an hour. Posts
+  to followers and posts to communities from before the update are not sent
+  again, and push notifications that waited longer than about an hour may be
+  lost.
+- The Worker file and the migrations are the same as in `0.2.5`.
+
 ## 0.2.5 - 2027-01-01
 
 - When a handle is released and registered again, the new holder no longer
