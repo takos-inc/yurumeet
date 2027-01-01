@@ -40,6 +40,13 @@ const expectedSuffix = {
     "0043_takosumi_oidc_issuer.sql",
     "0044_former_recipient_names.sql",
   ],
+  "4.3.7": [
+    "0040_delivery_endpoint_recovery.sql",
+    "0041_call_sessions_actor_scope.sql",
+    "0042_scoped_media_staged_references.sql",
+    "0043_takosumi_oidc_issuer.sql",
+    "0044_former_recipient_names.sql",
+  ],
 };
 export const CORE_431_CANDIDATE_MIGRATION_SHA256 = {
   "0042_scoped_media_staged_references.sql":
@@ -56,7 +63,7 @@ export const CORE_435_CANDIDATE_MIGRATION_SHA256 = {
 // The reviewed migrations a release ships after the 40 files of Core 4.3.0.
 export function candidateMigrationSha256(version) {
   if (version === "4.3.0") return {};
-  return version === "4.3.5" || version === "4.3.6"
+  return ["4.3.5", "4.3.6", "4.3.7"].includes(version)
     ? CORE_435_CANDIDATE_MIGRATION_SHA256
     : CORE_431_CANDIDATE_MIGRATION_SHA256;
 }
@@ -83,7 +90,7 @@ export function selectCoreReleaseSchemaMode({
     if (
       typeof spec !== "string" ||
       spec !== lockSpec ||
-      !/^\^4\.3\.[0-24-6]$/u.test(spec) ||
+      !/^\^4\.3\.[0-24-7]$/u.test(spec) ||
       !Object.hasOwn(expectedSuffix, version ?? "") ||
       installed?.[name] !== version ||
       Number(spec.slice(5)) > Number(version.slice(4)) ||

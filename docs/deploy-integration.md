@@ -1,10 +1,10 @@
 # Yurumeet integration qualification records
 
-## Current release status (2027-01-01)
+## Current source candidate status (2027-01-01)
 
-The Store v0.2.2 selection reported for Yurumeet has a matching remote Git tag at `a171874aebbb00dcd0c363a1001ba94a93f541b1`, but the tagged source still declares package version `0.2.0` and its `release.lock.json` contains no v0.2.2 entry. Read-only requests for the v0.2.2 Worker and manifest release assets returned HTTP 404. No artifact pin has been invented. v0.2.3 to v0.2.7 are published. The v0.2.7 tag is `df5e369f3c568f020a11fcbfbf03a7e9074c2121`, its Worker asset has SHA-256 `4baa85ba6887d823b7b908a917ddd3a082e858ac6a4442f52eab66493ef1b191`, and its manifest asset has `4c4147650b291806b6c203ad4efd05ef2cbdf86974494d47d049c25b2f0dd1d8`.
+The Store v0.2.2 selection reported for Yurumeet has a matching remote Git tag at `a171874aebbb00dcd0c363a1001ba94a93f541b1`, but the tagged source still declares package version `0.2.0` and its `release.lock.json` contains no v0.2.2 entry. Read-only requests for the v0.2.2 Worker and manifest release assets returned HTTP 404. No artifact pin has been invented. v0.2.3 to v0.2.7 are published. The next source candidate is v0.2.8 and is not tagged or published. The v0.2.7 tag is `df5e369f3c568f020a11fcbfbf03a7e9074c2121`, its Worker asset has SHA-256 `4baa85ba6887d823b7b908a917ddd3a082e858ac6a4442f52eab66493ef1b191`, and its manifest asset has `4c4147650b291806b6c203ad4efd05ef2cbdf86974494d47d049c25b2f0dd1d8`.
 
-v0.2.7 uses published Core/API 4.3.6 and 43 migrations. The isolated integration schema executor below still accepts only a Core/API 4.3.0 checkout with 40 migrations and refuses this release. Its Edge v2 descriptor URLs and payload URLs use immutable commits and exact byte hashes. Synthetic migration, data-preserving update, and current Core integration-schema checks are local evidence only. No live D1 readback or mutation qualified v0.2.7. The retained v0.2.0 / Core 4.2.1 / 35-migration fixture below is a historical baseline.
+The v0.2.8 candidate uses published Core/API 4.3.7 and 43 migrations. The isolated integration schema executor below still accepts only a Core/API 4.3.0 checkout with 40 migrations and refuses this candidate. Its Edge v2 descriptor URLs and payload URLs use immutable commits and exact byte hashes. Synthetic migration, data-preserving update, and current Core integration-schema checks are local evidence only. No live D1 readback or mutation qualified the v0.2.8 candidate. The retained v0.2.0 / Core 4.2.1 / 35-migration fixture below is a historical baseline.
 
 The current code-only preflight reads the active database metadata in a
 single query for the Core prerequisites from 0031 through 0041. The separate

@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 0.2.8 - 2027-01-01
+
+- **Update soon if people can deploy apps to your instance with
+  `POST /api/apps/:name/deploy`.** A deploy now needs an access token that the
+  instance's sign-in service issued to this instance's OIDC client, for a
+  person who has an account here. Sign in to the instance with OIDC once before
+  the first deploy.
+- When an account is deleted, the apps it deployed are deleted with it. A
+  deploy for an account that is being deleted is refused with `409`. An account
+  with more than 500 deployed files takes several passes: repeat the deletion
+  until it succeeds, or leave the rest to the hourly clean-up.
+- Apps of accounts that were deleted before this update stay online. To remove
+  them, read the
+  [Core notes on hosted apps](https://github.com/takos-inc/yurucommu-core/blob/v4.3.7/docs/design/durable-account-deletion.md#hosted-apps).
+  Copies in browsers and caches can outlive the deletion, for up to an hour, or
+  up to a year for files below an app's `assets/` directory.
+- The paths, contents and content types of a deploy are all checked before the
+  first file is written. If one is invalid, nothing is written.
+- If the subject of a person at your sign-in service has characters other than
+  letters, digits, `-`, `_`, `.` and `~`, that person can no longer deploy, and
+  the apps deployed with it are no longer served. Takosumi Accounts issues no
+  such subject.
+- The Docker build supports this too. Its file storage still cannot hold a path
+  that ends in `.meta.json`, contains `\`, or looks like `./a` or `a//b`. Such a
+  deploy fails with `500`, and the files written before it stay.
+- Build the Worker from the published Core/API `4.3.7` pair. No migration is
+  added. When updating from a version before `0.2.3`, follow the update
+  requirements in the `0.2.3` release notes first.
+
 ## 0.2.7 - 2027-01-01
 
 - **Update every instance soon.** Edits and deletions of posts and messages now

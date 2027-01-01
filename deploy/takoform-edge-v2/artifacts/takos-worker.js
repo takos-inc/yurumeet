@@ -18083,6 +18083,24 @@ async function cleanupFailedMediaUpload(c, attempt) {
   await settleMediaUploadAttempt(db, attempt);
   await cleanupMediaUploadAttempt(db, c.env, attempt);
 }
+async function holdDeletionWhileWriting(c, owner, attemptKey, write) {
+  const db = requestDatabases.get(c) ?? c.get("db");
+  const attempt = {
+    id: crypto.randomUUID(),
+    r2Key: attemptKey,
+    uploaderApId: owner.ap_id,
+    publicKeyPem: owner.public_key_pem,
+    phase: "putting",
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await db.insert(mediaUploadAttempts).values(attempt);
+  try {
+    return await write();
+  } finally {
+    await settleMediaUploadAttempt(db, attempt);
+    await cleanupMediaUploadAttempt(db, c.env, attempt);
+  }
+}
 function actorNotReservedSql(apId) {
   return sql`NOT EXISTS (
     SELECT 1 FROM account_deletion_targets AS deletion_target
@@ -18448,6 +18466,14 @@ function selectEcKey(keys, kid) {
   }
   return ecKeys.length === 1 ? ecKeys[0] : void 0;
 }
+function isSameOidcIssuer(claimed, issuer) {
+  const norm = (s) => s.replace(/\/+$/, "");
+  return typeof claimed === "string" && claimed !== "" && norm(claimed) === norm(issuer);
+}
+function isOidcAudience(aud, clientId) {
+  if (!clientId) return false;
+  return Array.isArray(aud) ? aud.includes(clientId) : aud === clientId;
+}
 async function verifyOidcIdToken(idToken, opts) {
   const parts = idToken.split(".");
   if (parts.length !== 3) throw new Error("malformed id_token");
@@ -18473,12 +18499,10 @@ async function verifyOidcIdToken(idToken, opts) {
     new TextEncoder().encode(`${parts[0]}.${parts[1]}`).buffer
   );
   if (!ok2) throw new Error("id_token signature invalid");
-  const norm = (s) => s.replace(/\/+$/, "");
-  if (!claims.iss || norm(claims.iss) !== norm(opts.issuer)) {
+  if (!isSameOidcIssuer(claims.iss, opts.issuer)) {
     throw new Error("id_token iss mismatch");
   }
-  const auds = Array.isArray(claims.aud) ? claims.aud : claims.aud ? [claims.aud] : [];
-  if (!auds.includes(opts.clientId)) {
+  if (!isOidcAudience(claims.aud, opts.clientId)) {
     throw new Error("id_token aud mismatch");
   }
   const nowSec = Math.floor(Date.now() / 1e3);
@@ -18498,13 +18522,23 @@ async function verifyOidcIdToken(idToken, opts) {
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/takosumi-oidc-issuer.ts
 init_drizzle_orm();
 init_db2();
+function usableIssuer(value) {
+  const issuer = value.replace(/\/+$/, "");
+  return !issuer || issuer.length > 2048 || /[\s\u0000-\u001f\u007f]/u.test(issuer) ? null : issuer;
+}
+async function boundIssuer(db) {
+  const row = await db.select({ issuer: takosumiOidcIssuer.issuer }).from(takosumiOidcIssuer).where(eq(takosumiOidcIssuer.slot, 1)).get();
+  return row?.issuer;
+}
+async function isBoundTakosumiIssuer(db, configuredIssuer) {
+  const issuer = usableIssuer(configuredIssuer);
+  return issuer !== null && await boundIssuer(db) === issuer;
+}
 async function acceptsTakosumiIssuer(db, verifiedIssuer) {
-  const issuer = verifiedIssuer.replace(/\/+$/, "");
-  if (!issuer || issuer.length > 2048 || /[\s\u0000-\u001f\u007f]/u.test(issuer))
-    return false;
-  const current = () => db.select({ issuer: takosumiOidcIssuer.issuer }).from(takosumiOidcIssuer).where(eq(takosumiOidcIssuer.slot, 1)).get();
-  const bound = await current();
-  if (bound) return bound.issuer === issuer;
+  const issuer = usableIssuer(verifiedIssuer);
+  if (issuer === null) return false;
+  const bound = await boundIssuer(db);
+  if (bound !== void 0) return bound === issuer;
   await db.insert(takosumiOidcIssuer).select(
     sql`SELECT 1, ${issuer} WHERE NOT EXISTS (
       SELECT 1 FROM actors
@@ -18512,7 +18546,7 @@ async function acceptsTakosumiIssuer(db, verifiedIssuer) {
       LIMIT 1
     )`
   ).onConflictDoNothing({ target: takosumiOidcIssuer.slot });
-  return (await current())?.issuer === issuer;
+  return await boundIssuer(db) === issuer;
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/oauth-utils.ts
@@ -19406,6 +19440,20 @@ async function hasForeignMediaReference(db, actorApId2, value) {
   return false;
 }
 
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/oauth-actor.ts
+init_drizzle_orm();
+init_db2();
+function oauthUserId(providerId, subject) {
+  return `${providerId}:${subject}`;
+}
+function oauthSubject(providerId, userId) {
+  const namespace = oauthUserId(providerId, "");
+  return userId?.startsWith(namespace) ? userId.slice(namespace.length) : null;
+}
+function findOAuthActor(db, providerId, subject) {
+  return db.select().from(actors).where(eq(actors.takosUserId, oauthUserId(providerId, subject))).get();
+}
+
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/auth-helpers.ts
 function sanitizeOAuthProfile(userInfo) {
   const name = typeof userInfo.name === "string" ? userInfo.name.trim().slice(0, MAX_PROFILE_NAME_LENGTH) : "";
@@ -19793,8 +19841,8 @@ async function exchangeOAuthToken(providerId, code, codeVerifier, env, provider)
   }
 }
 async function findOrCreateOAuthActor(db, env, providerId, userInfo, verifiedTakosumiGrant) {
-  const providerUserId = `${providerId}:${userInfo.id}`;
-  let actorData = await db.select().from(actors).where(eq(actors.takosUserId, providerUserId)).get();
+  const providerUserId = oauthUserId(providerId, userInfo.id);
+  let actorData = await findOAuthActor(db, providerId, userInfo.id);
   if (!actorData) {
     try {
       actorData = await createActorFromOAuth(
@@ -22741,6 +22789,23 @@ async function claimedMediaDeletionKeys(db, keys) {
 // node_modules/@takosjp/yurucommu-core/src/backend/lib/account-teardown.ts
 init_chunk();
 init_queue_batching();
+
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/hosted-apps.ts
+function isSafeSubject(subject) {
+  return typeof subject === "string" && /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,254}$/.test(subject);
+}
+function hostedPrefix(subject) {
+  return isSafeSubject(subject) ? `hosted/${subject}/` : null;
+}
+function hostedAppPrefix(subject, appName) {
+  const prefix = hostedPrefix(subject);
+  return prefix !== null && /^[a-zA-Z0-9_-]{1,64}$/.test(appName) ? `${prefix}${appName}/` : null;
+}
+function hostedAccountPrefix(takosUserId) {
+  return hostedPrefix(oauthSubject("takos", takosUserId));
+}
+
+// node_modules/@takosjp/yurucommu-core/src/backend/lib/account-teardown.ts
 init_logger2();
 var log18 = logger.child({ component: "actors" });
 async function purgeActorMediaUploads(db, media2, apId, beforeExternalWait) {
@@ -22797,6 +22862,32 @@ async function purgeActorMediaUploads(db, media2, apId, beforeExternalWait) {
     });
     throw err;
   }
+}
+var HOSTED_FILES_PER_PAGE = 100;
+var HOSTED_PAGES_PER_RUN = 5;
+async function purgeActorHostedFiles(db, media2, apId, beforeExternalWait) {
+  const actor = await db.select({ takosUserId: actors.takosUserId }).from(actors).where(eq(actors.apId, apId)).get();
+  const prefix = hostedAccountPrefix(actor?.takosUserId ?? null);
+  if (!prefix) return;
+  if (!media2?.list) {
+    log18.warn("Object storage cannot list hosted files of a deleted account", {
+      event: "actors.account.hosted_files_unlisted",
+      actor: apId
+    });
+    return;
+  }
+  for (let page = 0; page < HOSTED_PAGES_PER_RUN; page += 1) {
+    await beforeExternalWait?.();
+    const { keys, complete } = await media2.list(prefix, HOSTED_FILES_PER_PAGE);
+    if (!keys.every((key) => key.startsWith(prefix)))
+      throw new Error("object storage listed a key outside the prefix");
+    if (keys.length > 0) {
+      await beforeExternalWait?.();
+      await media2.delete(keys);
+    }
+    if (complete) return;
+  }
+  throw new AccountDeletionConflictError();
 }
 async function finalizeActorDeletion(db, apId) {
   await actorDeletionUpdate(db, apId);
@@ -23143,6 +23234,7 @@ async function teardownActor(db, env, baseUrl, apId, followersUrl, options = {})
   );
   await db.delete(objects).where(eq(objects.attributedTo, apId));
   await db.update(actors).set({ iconUrl: null, headerUrl: null }).where(eq(actors.apId, apId));
+  await purgeActorHostedFiles(db, env.MEDIA, apId, options.beforeExternalWait);
   await purgeActorMediaUploads(db, env.MEDIA, apId, options.beforeExternalWait);
   if (options.finalizeActor !== false) {
     await finalizeActorDeletion(db, apId);
@@ -23389,11 +23481,18 @@ async function runOperation(db, env, operation) {
     await renewLease(db, operation);
     const guardedDb = guardedOperationDb(db, operation, target);
     await reconcileActorUploadAttempts(guardedDb, env, target.actorApId);
+    const beforeExternalWait = () => renewLease(db, operation);
+    await purgeActorHostedFiles(
+      guardedDb,
+      env.MEDIA,
+      target.actorApId,
+      beforeExternalWait
+    );
     await purgeActorMediaUploads(
       guardedDb,
       env.MEDIA,
       target.actorApId,
-      () => renewLease(db, operation)
+      beforeExternalWait
     );
   }
   await renewLease(db, operation);
@@ -43563,8 +43662,14 @@ moderationRoutes.post("/reports/outbound", async (c) => {
   return c.json({ success: true });
 });
 
+// node_modules/@takosjp/yurucommu-core/src/backend/routes/apps.ts
+init_ap_ids();
+
 // node_modules/@takosjp/yurucommu-core/src/backend/middleware/bearer-auth.ts
 var INTROSPECTION_TIMEOUT_MS = 5e3;
+function isAccessTokenForClient(info, issuer, clientId) {
+  return info.active === true && (info.token_use === void 0 || info.token_use === "oauth_access") && (info.iss === void 0 || isSameOidcIssuer(info.iss, issuer)) && info.client_id === clientId && isOidcAudience(info.aud, clientId);
+}
 function requireBearerAuth(requiredScope) {
   return async (c, next) => {
     const auth2 = c.req.header("Authorization");
@@ -43582,6 +43687,10 @@ function requireBearerAuth(requiredScope) {
         },
         500
       );
+    }
+    const db = c.get("db");
+    if (!await isBoundTakosumiIssuer(db, issuer)) {
+      return c.json({ error: "oidc_issuer_unavailable" }, 403);
     }
     let res;
     try {
@@ -43615,23 +43724,35 @@ function requireBearerAuth(requiredScope) {
       );
     }
     const info = await res.json();
-    if (!info.active) {
+    if (!isRecord3(info) || !isAccessTokenForClient(info, issuer, clientId) || !isSafeSubject(info.sub)) {
       return c.json({ error: "invalid_token" }, 401);
     }
-    const scopes = (info.scope ?? "").split(" ");
-    if (!scopes.includes(requiredScope)) {
+    const scope = typeof info.scope === "string" ? info.scope : "";
+    if (!scope.split(" ").includes(requiredScope)) {
       return c.json({ error: "insufficient_scope" }, 403);
     }
-    c.set("oauthToken", {
-      sub: info.sub ?? "",
-      scope: info.scope ?? "",
-      client_id: info.client_id ?? ""
+    const person = await findOAuthActor(db, "takos", info.sub);
+    if (!person || person.deletedAt !== null) {
+      return c.json(
+        {
+          error: "forbidden",
+          error_description: "The token's subject has no account here"
+        },
+        403
+      );
+    }
+    await assertActorNotReserved(db, person.apId);
+    c.set("oauthToken", { sub: info.sub, scope, client_id: clientId });
+    c.set("oauthPerson", {
+      ap_id: person.apId,
+      public_key_pem: person.publicKeyPem
     });
     await next();
   };
 }
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/apps.ts
+init_wait_until();
 var MAX_FILES = 1e3;
 var MIME_TYPES = {
   ...ASSET_RESPONSE_MIME_TYPES,
@@ -43721,7 +43842,9 @@ appsApiRoutes.post(
   async (c) => {
     const appName = c.req.param("name");
     const token = c.get("oauthToken");
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(appName)) {
+    const person = c.get("oauthPerson");
+    const appPrefix = hostedAppPrefix(token.sub, appName);
+    if (!appPrefix) {
       return c.json(
         {
           error: "invalid_request",
@@ -43761,8 +43884,7 @@ appsApiRoutes.post(
       );
     }
     const files = body.files;
-    const appPrefix = `hosted/${token.sub}/${appName}/`;
-    const results = [];
+    const uploads = [];
     for (const file of files) {
       if (typeof file.path !== "string" || typeof file.content !== "string") {
         return c.json(
@@ -43815,27 +43937,50 @@ appsApiRoutes.post(
       } else {
         contentType = inferContentType(normalizedPath);
       }
-      const media2 = c.env.MEDIA;
-      if (!media2) {
-        return c.json({ error: "object_storage_unavailable" }, 503);
-      }
-      const r2Key = `${appPrefix}${normalizedPath}`;
-      await media2.put(r2Key, contentBytes, {
+      uploads.push({
+        key: `${appPrefix}${normalizedPath}`,
+        content: contentBytes,
         contentType
       });
-      results.push({ path: normalizedPath, status: "uploaded" });
     }
+    const media2 = c.env.MEDIA;
+    if (!media2) {
+      return c.json({ error: "object_storage_unavailable" }, 503);
+    }
+    if (!media2.list) {
+      return c.json(
+        {
+          error: "object_storage_unavailable",
+          error_description: "The object storage of this instance cannot list files, so an app could not be removed with its account"
+        },
+        503
+      );
+    }
+    const writing = holdDeletionWhileWriting(
+      c,
+      person,
+      `${appPrefix}${generateId()}`,
+      async () => {
+        for (const { key, content, contentType } of uploads)
+          await media2.put(key, content, { contentType });
+      }
+    );
+    tryRegisterWaitUntil(c, Promise.allSettled([writing]));
+    await writing;
     const appUrl = c.env.APP_URL ?? `https://${new URL(c.req.url).host}`;
-    const deployedUrl = `${appUrl}/hosted/${token.sub}/${appName}/`;
-    return c.json({ url: deployedUrl, files: results.length });
+    const deployedUrl = `${appUrl}/${appPrefix}`;
+    return c.json({ url: deployedUrl, files: uploads.length });
   }
 );
 var appsServeRoutes = new Hono2();
 appsServeRoutes.get("/:clientId/:appName/*", async (c) => {
-  const clientId = c.req.param("clientId");
-  const appName = c.req.param("appName");
+  const appPrefix = hostedAppPrefix(
+    c.req.param("clientId"),
+    c.req.param("appName")
+  );
+  if (!appPrefix) return c.json({ error: "not_found" }, 404);
   const url = new URL(c.req.url);
-  const prefix = `/hosted/${clientId}/${appName}/`;
+  const prefix = `/${appPrefix}`;
   let filePath = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : "";
   if (!filePath || filePath === "/") {
     filePath = "index.html";
@@ -43843,7 +43988,7 @@ appsServeRoutes.get("/:clientId/:appName/*", async (c) => {
   if (filePath.includes("..")) {
     return c.json({ error: "forbidden" }, 403);
   }
-  const r2Key = `hosted/${clientId}/${appName}/${filePath}`;
+  const r2Key = `${appPrefix}${filePath}`;
   const media2 = c.env.MEDIA;
   if (!media2) {
     return c.json({ error: "object_storage_unavailable" }, 503);
@@ -43862,7 +44007,7 @@ appsServeRoutes.get("/:clientId/:appName/*", async (c) => {
     return new Response(object.body, { headers });
   }
   if (!filePath.includes(".")) {
-    const indexKey = `hosted/${clientId}/${appName}/index.html`;
+    const indexKey = `${appPrefix}index.html`;
     const indexObject = await media2.get(indexKey);
     if (indexObject) {
       const headers = createHostedHeaders(
@@ -43876,9 +44021,12 @@ appsServeRoutes.get("/:clientId/:appName/*", async (c) => {
   return c.json({ error: "not_found" }, 404);
 });
 appsServeRoutes.get("/:clientId/:appName", async (c) => {
-  const clientId = c.req.param("clientId");
-  const appName = c.req.param("appName");
-  return c.redirect(`/hosted/${clientId}/${appName}/`, 301);
+  const appPrefix = hostedAppPrefix(
+    c.req.param("clientId"),
+    c.req.param("appName")
+  );
+  if (!appPrefix) return c.json({ error: "not_found" }, 404);
+  return c.redirect(`/${appPrefix}`, 301);
 });
 
 // node_modules/@takosjp/yurucommu-core/src/backend/routes/mobile.ts
@@ -47424,6 +47572,13 @@ var EdgeObjectStorage = class {
   async delete(key) {
     await this.#bucket.delete(key);
   }
+  async list(prefix, limit) {
+    const page = await this.#bucket.list({ prefix, limit });
+    return {
+      keys: page.objects.map((object) => object.key),
+      complete: !page.truncated
+    };
+  }
 };
 function wrapEdgeObjects(bucket) {
   return new EdgeObjectStorage(bucket);
@@ -47462,6 +47617,13 @@ var CloudflareStorage = class {
     await this.bucket.delete(
       typeof key === "string" ? key : [...key]
     );
+  }
+  async list(prefix, limit) {
+    const page = await this.bucket.list({ prefix, limit });
+    return {
+      keys: page.objects.map((object) => object.key),
+      complete: !page.truncated
+    };
   }
 };
 var CloudflareKV = class {
