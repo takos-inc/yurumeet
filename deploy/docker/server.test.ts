@@ -1,6 +1,15 @@
 import { Database as BunSqliteDatabase } from "bun:sqlite";
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  describe,
+  expect,
+  jest,
+  spyOn,
+  test,
+} from "bun:test";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import {
   getDbSQLite,
   handleYurucommuQueueBatch,
+  YurucommuRetentionError,
   type Env,
 } from "@takosjp/yurucommu-core/server";
 import { PRODUCT_WIRE_IDENTITY } from "../../src/product-identity.ts";
@@ -22,6 +32,7 @@ import {
   DEV_SESSION_HASH_SALT,
   type DockerExecutionContext,
   runMigrations,
+  startRetentionSchedule,
   validateDockerStartupConfig,
 } from "./server.ts";
 
@@ -840,4 +851,268 @@ describe("Yurumeet Docker app policy, identity, and migrations", () => {
     expect(stderr).toContain("YURUCOMMU_SESSION_HASH_SALT");
     expect(stderr).toContain("authentication method");
   });
+});
+
+describe("scheduled retention", () => {
+  test("runs at start and every hour, one pass at a time, survives a failed step and stops", async () => {
+    jest.useFakeTimers({ now: Date.parse("2027-01-01T10:20:00.000Z") });
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    const settle = async () => {
+      for (let step = 0; step < 10; step += 1) await Promise.resolve();
+    };
+    const passes: PromiseWithResolvers<void>[] = [];
+    let stop = () => {};
+    try {
+      stop = startRetentionSchedule({} as Env, () => {
+        const pass = Promise.withResolvers<void>();
+        passes.push(pass);
+        return pass.promise;
+      });
+      expect(passes).toHaveLength(1);
+
+      // 11:00 comes while the first pass still runs.
+      jest.advanceTimersByTime(40 * 60_000);
+      expect(passes).toHaveLength(1);
+
+      const failure = new YurucommuRetentionError(
+        "media_blob_deletion",
+        new Error("disk error"),
+      );
+      passes[0]!.reject(failure);
+      await settle();
+      expect(logged).toHaveBeenCalledWith(
+        "[yurumeet-docker] scheduled retention failed",
+        { step: "media_blob_deletion", error: failure },
+      );
+
+      jest.advanceTimersByTime(60 * 60_000);
+      expect(passes).toHaveLength(2);
+      passes[1]!.resolve();
+      await settle();
+
+      stop();
+      jest.advanceTimersByTime(3 * 60 * 60_000);
+      expect(passes).toHaveLength(2);
+    } finally {
+      stop();
+      logged.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  test("the server runs every retention step on its SQLite database and file storage", async () => {
+    const root = await makeTempDir(
+      "yurumeet-retention-",
+      bindingTestScratchRoot(),
+    );
+    const dbPath = path.join(root, "test.db");
+    const storageDir = path.join(root, "storage");
+    const distDir = path.join(root, "dist");
+    const migrationsDir = path.resolve(
+      import.meta.dir,
+      "../../node_modules/@takosjp/yurucommu-core/migrations",
+    );
+    await mkdir(distDir, { recursive: true });
+    await mkdir(path.join(storageDir, "uploads"), { recursive: true });
+    await runMigrations(dbPath, migrationsDir);
+
+    const origin = "https://meet.example.test";
+    const owner = `${origin}/ap/users/owner`;
+    const old = "2026-01-01T00:00:00.000Z";
+    const file = (name: string) => path.join(storageDir, "uploads", name);
+    const ids = {
+      story: "1".repeat(64),
+      staged: "2".repeat(64),
+      attempt: "3".repeat(64),
+    };
+    const db = new BunSqliteDatabase(dbPath);
+    db.exec("PRAGMA busy_timeout = 5000");
+    const run = (sql: string, ...values: (string | number)[]) =>
+      db.prepare(sql).run(...values);
+    const addActor = (name: string, deletedAt: string | null = null) => {
+      const id = `${origin}/ap/users/${name}`;
+      db.prepare(
+        `INSERT INTO actors (ap_id, preferred_username, inbox, outbox,
+           followers_url, following_url, public_key_pem, private_key_pem,
+           deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'private', ?)`,
+      ).run(
+        id,
+        name,
+        `${id}/inbox`,
+        `${id}/outbox`,
+        `${id}/followers`,
+        `${id}/following`,
+        `${name}-key`,
+        deletedAt,
+      );
+      return id;
+    };
+    const addAttempt = (id: string) => {
+      run(
+        "INSERT INTO media_upload_attempts (id, r2_key, uploader_ap_id, public_key_pem, phase) VALUES (?, ?, ?, 'owner-key', 'putting')",
+        id,
+        `uploads/${id}.jpg`,
+        owner,
+      );
+      run(
+        "UPDATE media_upload_attempts SET phase = 'cleanup' WHERE id = ?",
+        id,
+      );
+    };
+    const addUpload = (id: string) =>
+      run(
+        "INSERT INTO media_uploads (id, r2_key, uploader_ap_id, content_type, size) VALUES (?, ?, ?, 'image/jpeg', 1)",
+        id,
+        `uploads/${id}.jpg`,
+        owner,
+      );
+
+    for (const id of Object.values(ids))
+      await writeFile(file(`${id}.jpg`), "x");
+    addActor("owner");
+
+    // An expired story with its picture.
+    addUpload(ids.story);
+    run(
+      "INSERT INTO objects (ap_id, type, attributed_to, attachments_json, end_time) VALUES (?, 'Story', ?, ?, ?)",
+      `${origin}/ap/objects/story`,
+      owner,
+      JSON.stringify({ attachment: { r2_key: `uploads/${ids.story}.jpg` } }),
+      old,
+    );
+    // An upload that no post used within seven days.
+    addAttempt(ids.staged);
+    addUpload(ids.staged);
+    run(
+      "INSERT INTO media_upload_lifetimes (r2_key, upload_id, uploader_ap_id, public_key_pem, created_at, expires_at) VALUES (?, ?, ?, 'owner-key', ?, '2026-01-08T00:00:00.000Z')",
+      `uploads/${ids.staged}.jpg`,
+      ids.staged,
+      owner,
+      old,
+    );
+    run("DELETE FROM media_upload_attempts WHERE id = ?", ids.staged);
+    // An upload whose request was lost after the file was written.
+    addAttempt(ids.attempt);
+    // An account that was deleted long ago, and a deletion that was interrupted.
+    addActor("former", old);
+    const leaving = addActor("leaving");
+    run(
+      "INSERT INTO account_deletions (id, root_actor_ap_id, root_public_key_pem, worker_token, lease_expires_at) VALUES ('deletion', ?, 'leaving-key', 'lost', ?)",
+      leaving,
+      old,
+    );
+    run(
+      "INSERT INTO account_deletion_targets (actor_ap_id, operation_id, public_key_pem, followers_url, delete_activity_ap_id) VALUES (?, 'deletion', 'leaving-key', ?, ?)",
+      leaving,
+      `${leaving}/followers`,
+      `${origin}/ap/activities/delete-leaving`,
+    );
+    run(
+      "INSERT INTO remote_actor_fetch_failures (actor_ap_id, kind, reason, updated_at) VALUES ('https://remote.invalid/users/gone', 'gone', 'fetch_not_ok', ?)",
+      old,
+    );
+    // Work whose queue message was lost in an earlier process.
+    const activity = `${origin}/ap/activities/post`;
+    run(
+      "INSERT INTO activities (ap_id, type, actor_ap_id, raw_json, direction) VALUES (?, 'Create', ?, '{}', 'outbound')",
+      activity,
+      owner,
+    );
+    run(
+      "INSERT INTO delivery_fanouts (id, activity_ap_id, kind, target_ap_id, created_at, updated_at) VALUES ('fanout', ?, 'followers', ?, ?, ?)",
+      activity,
+      owner,
+      old,
+      old,
+    );
+    run(
+      "INSERT INTO delivery_queue (id, activity_ap_id, inbox_url, next_attempt_at, created_at) VALUES ('endpoint', ?, 'https://remote.invalid/inbox', ?, ?)",
+      activity,
+      old,
+      old,
+    );
+    run(
+      "INSERT INTO delivery_resolutions (id, activity_ap_id, recipient_actor_ap_id, next_attempt_at, created_at, updated_at) VALUES ('resolution', ?, 'https://remote.invalid/users/friend', ?, ?, ?)",
+      activity,
+      old,
+      old,
+      old,
+    );
+    run(
+      "INSERT INTO notification_pushers (id, actor_ap_id, product, app_id, pushkey, pushkey_hash, gateway_url) VALUES ('pusher', ?, 'yurucommu', 'app', 'key', 'hash', 'https://push.invalid/')",
+      owner,
+    );
+    run(
+      "INSERT INTO inbox (actor_ap_id, activity_ap_id) VALUES (?, ?)",
+      owner,
+      activity,
+    );
+
+    const probe = Bun.serve({ port: 0, fetch: () => new Response() });
+    const port = probe.port;
+    await probe.stop(true);
+    const server = Bun.spawn(
+      [process.execPath, path.resolve(import.meta.dir, "server.ts")],
+      {
+        env: {
+          PATH: process.env.PATH ?? "",
+          PORT: String(port),
+          APP_URL: origin,
+          DATABASE_PATH: dbPath,
+          STORAGE_PATH: storageDir,
+          ASSETS_PATH: distDir,
+          MIGRATIONS_PATH: migrationsDir,
+          ENCRYPTION_KEY: VALID_HEX_64,
+          YURUCOMMU_SESSION_HASH_SALT: VALID_SALT,
+          AUTH_PASSWORD_HASH: "bootstrap-secret-value",
+          YURUCOMMU_ENABLE_LOCAL_DELIVERY_QUEUE: "true",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const output = Promise.all([
+      new Response(server.stdout).text(),
+      new Response(server.stderr).text(),
+    ]);
+    const count = (sql: string) =>
+      (db.prepare(`SELECT count(*) AS n FROM ${sql}`).get() as { n: number }).n;
+    const leftWork = () =>
+      Object.entries({
+        interruptedDeletions: count("account_deletions"),
+        stories: count("objects"),
+        formerAccounts: count("actors WHERE preferred_username = 'former'"),
+        fetchFailures: count("remote_actor_fetch_failures"),
+        uploadRecords: count("media_uploads"),
+        uploadAttempts: count("media_upload_attempts"),
+        fileDeletionJobs: count("media_blob_deletion_jobs"),
+        unsentFanouts: count("delivery_fanouts WHERE status = 'pending'"),
+        unsentDeliveries: count(
+          "delivery_queue WHERE id = 'endpoint' AND status = 'pending'",
+        ),
+        unsentResolutions: count(
+          "delivery_resolutions WHERE id = 'resolution' AND status = 'pending'",
+        ),
+        unsentPushes: count("notification_push_jobs WHERE status = 'pending'"),
+      }).filter(([, left]) => left > 0);
+    try {
+      const deadline = Date.now() + 20_000;
+      while (leftWork().length > 0 && Date.now() < deadline) {
+        await Bun.sleep(50);
+      }
+    } finally {
+      server.kill("SIGTERM");
+    }
+    const exitCode = await server.exited;
+    const logs = (await output).join("\n");
+
+    expect(leftWork(), logs).toEqual([]);
+    for (const id of Object.values(ids)) {
+      expect(existsSync(file(`${id}.jpg`))).toBe(false);
+    }
+    expect(logs).not.toContain("scheduled retention failed");
+    expect(exitCode).toBe(0);
+    db.close();
+  }, 30_000);
 });

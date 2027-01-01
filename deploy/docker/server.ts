@@ -22,6 +22,8 @@ import {
   createYurucommuBackendApp,
   getDbSQLite,
   handleYurucommuQueueBatch,
+  runYurucommuRetention,
+  YurucommuRetentionError,
   type DeliveryDlqMessageV1,
   type DeliveryQueueMessageV1,
   type Env,
@@ -879,6 +881,55 @@ export function attachLocalDeliveryQueues(env: Env): {
 }
 
 // ---------------------------------------------------------------------------
+// Scheduled retention (the Worker builds run the same pass from a Cron Trigger)
+// ---------------------------------------------------------------------------
+
+const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Run the retention pass now and then at the start of every hour, like the
+ * Worker's `0 * * * *` trigger. As in the Worker, a failed step ends its pass
+ * and the next pass tries again. Passes never overlap. Returns the stop
+ * function.
+ */
+export function startRetentionSchedule(
+  env: Env,
+  run: (env: Env) => Promise<unknown> = runYurucommuRetention,
+): () => void {
+  let running = false;
+  let timer: ReturnType<typeof setTimeout>;
+
+  const pass = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await run(env);
+    } catch (error) {
+      console.error("[yurumeet-docker] scheduled retention failed", {
+        step: error instanceof YurucommuRetentionError ? error.step : undefined,
+        error,
+      });
+    } finally {
+      running = false;
+    }
+  };
+
+  const scheduleNext = () => {
+    timer = setTimeout(
+      () => {
+        scheduleNext();
+        void pass();
+      },
+      RETENTION_INTERVAL_MS - (Date.now() % RETENTION_INTERVAL_MS),
+    );
+  };
+
+  scheduleNext();
+  void pass();
+  return () => clearTimeout(timer);
+}
+
+// ---------------------------------------------------------------------------
 // SQLite migrations (using bun:sqlite with yurucommu_migrations ledger)
 // ---------------------------------------------------------------------------
 
@@ -1031,7 +1082,10 @@ async function main(): Promise<void> {
     },
   });
 
+  const stopRetention = startRetentionSchedule(env);
+
   const shutdown = () => {
+    stopRetention();
     void server.stop(true);
     process.exit(0);
   };
