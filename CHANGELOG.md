@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.2.10 - 2027-01-02
+
+- On Cloudflare Workers, a visitor or another server that disconnects early no
+  longer makes the requests of others fail. Requests share some work, such as
+  reading the key of an account on another server. When the one that had started
+  it left, the others that waited for it failed until Cloudflare replaced that
+  Worker instance, so for example posts from that account were not accepted.
+- Build the Worker from the published Core/API `4.3.9` pair. No migration is
+  added. When updating from a version before `0.2.3`, follow the update
+  requirements in the `0.2.3` release notes first.
+
 ## 0.2.9 - 2027-01-01
 
 - **Update soon if your instance stores its data in Cloudflare D1.** Since
