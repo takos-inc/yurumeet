@@ -69,6 +69,7 @@ test("checks the actual frozen Core/API release and the exact installed migratio
     "4.3.6",
     "4.3.7",
     "4.3.8",
+    "4.3.9",
   ]).toContain(core);
   expect(api).toBe(core);
   expect(currentCoreReleaseSchemaMode(repo)).toBe(core);
@@ -92,6 +93,7 @@ test.each([
   "4.3.6",
   "4.3.7",
   "4.3.8",
+  "4.3.9",
 ] as const)(
   "recognizes only an exact paired %s candidate with every numbered migration",
   (version) => {
@@ -99,7 +101,7 @@ test.each([
     candidate.migrations.push(
       "0042_scoped_media_staged_references.sql",
       "0043_takosumi_oidc_issuer.sql",
-      ...(["4.3.5", "4.3.6", "4.3.7", "4.3.8"].includes(version)
+      ...(["4.3.5", "4.3.6", "4.3.7", "4.3.8", "4.3.9"].includes(version)
         ? ["0044_former_recipient_names.sql"]
         : []),
     );
@@ -151,6 +153,7 @@ test("blocks first code-only promotion after 4.3.0 without trusted prior-writer 
     "4.3.6",
     "4.3.7",
     "4.3.8",
+    "4.3.9",
   ] as const) {
     expect(() => requireCodeOnlyWriterBoundary(mode)).toThrow(
       /prior 4\.3\.0 writer was stopped/,

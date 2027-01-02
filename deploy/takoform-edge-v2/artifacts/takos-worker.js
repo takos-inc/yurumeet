@@ -44897,6 +44897,9 @@ function mountRequestOutboxSweep(app2, log57) {
   });
 }
 
+// node_modules/@takosjp/yurucommu-core/src/backend/index.ts
+init_wait_until();
+
 // node_modules/@takosjp/yurucommu-core/src/plugin/contract.ts
 var YURUCOMMU_BACKEND_PLUGIN_API_VERSION = 1;
 
@@ -45117,6 +45120,19 @@ function createYurucommuBackendApp(options = {}) {
       );
     }
   }
+  app2.use("*", (c, next) => {
+    const answer = next();
+    tryRegisterWaitUntil(
+      {
+        get executionCtx() {
+          return c.executionCtx;
+        }
+      },
+      answer.catch(() => {
+      })
+    );
+    return answer;
+  });
   app2.use("*", (c, next) => {
     c.env = { ...c.env, singleOwner: options.singleOwner === true };
     c.set("cacheNamespace", cacheNamespace);

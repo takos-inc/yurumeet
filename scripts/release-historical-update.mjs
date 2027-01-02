@@ -147,12 +147,19 @@ export function selectCandidateCorePins({
     );
     return legacyCore;
   }
-  // Core 4.3.2 and 4.3.4 to 4.3.8 ship the migrations and runner that 4.3.1
+  // Core 4.3.2 and 4.3.4 to 4.3.9 ship the migrations and runner that 4.3.1
   // introduced, byte for byte, so one set of pins covers these releases.
   need(
-    ["4.3.1", "4.3.2", "4.3.4", "4.3.5", "4.3.6", "4.3.7", "4.3.8"].includes(
-      installedCoreVersion,
-    ),
+    [
+      "4.3.1",
+      "4.3.2",
+      "4.3.4",
+      "4.3.5",
+      "4.3.6",
+      "4.3.7",
+      "4.3.8",
+      "4.3.9",
+    ].includes(installedCoreVersion),
     "candidate-core-supported-release",
   );
   need(
@@ -176,9 +183,13 @@ export function selectCandidateCorePins({
         "0041_call_sessions_actor_scope.sql",
     "candidate-core-431-pins",
   );
-  const laterMigrations = ["4.3.5", "4.3.6", "4.3.7", "4.3.8"].includes(
-    installedCoreVersion,
-  )
+  const laterMigrations = [
+    "4.3.5",
+    "4.3.6",
+    "4.3.7",
+    "4.3.8",
+    "4.3.9",
+  ].includes(installedCoreVersion)
     ? CORE_435_MIGRATION_SUFFIX
     : [];
   return {

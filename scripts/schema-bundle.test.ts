@@ -112,6 +112,7 @@ describe("Takosumi relational schema bundle", () => {
       "4.3.6",
       "4.3.7",
       "4.3.8",
+      "4.3.9",
     ]).toContain(release);
     expect(provenance.lockedVersion).toBe(release);
 
@@ -128,7 +129,9 @@ describe("Takosumi relational schema bundle", () => {
             ],
           }
         : {
-            count: ["4.3.5", "4.3.6", "4.3.7", "4.3.8"].includes(release)
+            count: ["4.3.5", "4.3.6", "4.3.7", "4.3.8", "4.3.9"].includes(
+              release,
+            )
               ? 43
               : 42,
             suffix: [
@@ -136,7 +139,9 @@ describe("Takosumi relational schema bundle", () => {
               "0041_call_sessions_actor_scope.sql",
               "0042_scoped_media_staged_references.sql",
               "0043_takosumi_oidc_issuer.sql",
-              ...(["4.3.5", "4.3.6", "4.3.7", "4.3.8"].includes(release)
+              ...(["4.3.5", "4.3.6", "4.3.7", "4.3.8", "4.3.9"].includes(
+                release,
+              )
                 ? ["0044_former_recipient_names.sql"]
                 : []),
             ],
