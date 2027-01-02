@@ -33,7 +33,8 @@ function input(
     | "4.3.5"
     | "4.3.6"
     | "4.3.7"
-    | "4.3.8",
+    | "4.3.8"
+    | "4.3.9",
 ) {
   const fixture = {
     packageJson: structuredClone(packageJson),
